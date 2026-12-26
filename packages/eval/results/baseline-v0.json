@@ -1,0 +1,113 @@
+{
+  "name": "baseline-v0",
+  "timestamp": "2026-12-26T15:21:54.662Z",
+  "model": "deepseek/deepseek-flash",
+  "summary": {
+    "total": 6,
+    "passed": 6,
+    "failed": 0,
+    "passRate": 1,
+    "avgTurns": 5.166666666666667,
+    "avgToolCalls": 4.333333333333333,
+    "totalDurationMs": 53969,
+    "usage": {
+      "input": 28334,
+      "cacheRead": 258816,
+      "output": 7857,
+      "totalTokens": 295007,
+      "cost": 0.019481496
+    }
+  },
+  "tasks": [
+    {
+      "slug": "affine-cipher",
+      "passed": true,
+      "turns": 5,
+      "toolCalls": 4,
+      "durationMs": 8150,
+      "usage": {
+        "input": 4151,
+        "cacheRead": 39168,
+        "output": 701,
+        "totalTokens": 44020,
+        "cost": 0.002321508
+      },
+      "graderOutput": "................\n----------------------------------------------------------------------\nRan 16 tests in 0.001s\n\nOK"
+    },
+    {
+      "slug": "bottle-song",
+      "passed": true,
+      "turns": 7,
+      "toolCalls": 6,
+      "durationMs": 8939,
+      "usage": {
+        "input": 5694,
+        "cacheRead": 59008,
+        "output": 811,
+        "totalTokens": 65513,
+        "cost": 0.003035448
+      },
+      "graderOutput": ".......\n----------------------------------------------------------------------\nRan 7 tests in 0.000s\n\nOK"
+    },
+    {
+      "slug": "bowling",
+      "passed": true,
+      "turns": 5,
+      "toolCalls": 4,
+      "durationMs": 14650,
+      "usage": {
+        "input": 7154,
+        "cacheRead": 52736,
+        "output": 2901,
+        "totalTokens": 62791,
+        "cost": 0.005943816
+      },
+      "graderOutput": "...............................\n----------------------------------------------------------------------\nRan 31 tests in 0.001s\n\nOK"
+    },
+    {
+      "slug": "book-store",
+      "passed": true,
+      "turns": 5,
+      "toolCalls": 5,
+      "durationMs": 9610,
+      "usage": {
+        "input": 4311,
+        "cacheRead": 39552,
+        "output": 1018,
+        "totalTokens": 44881,
+        "cost": 0.002752212
+      },
+      "graderOutput": "....................\n----------------------------------------------------------------------\nRan 20 tests in 0.003s\n\nOK"
+    },
+    {
+      "slug": "connect",
+      "passed": true,
+      "turns": 5,
+      "toolCalls": 4,
+      "durationMs": 5594,
+      "usage": {
+        "input": 3269,
+        "cacheRead": 36992,
+        "output": 880,
+        "totalTokens": 41141,
+        "cost": 0.002258652
+      },
+      "graderOutput": "..........\n----------------------------------------------------------------------\nRan 10 tests in 0.000s\n\nOK"
+    },
+    {
+      "slug": "dominoes",
+      "passed": true,
+      "turns": 4,
+      "toolCalls": 3,
+      "durationMs": 7026,
+      "usage": {
+        "input": 3755,
+        "cacheRead": 31360,
+        "output": 1546,
+        "totalTokens": 36661,
+        "cost": 0.0031698599999999996
+      },
+      "graderOutput": ".............\n----------------------------------------------------------------------\nRan 13 tests in 0.000s\n\nOK"
+    }
+  ]
+}

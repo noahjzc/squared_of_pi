@@ -3,5 +3,7 @@ dist/
 .env
 .env.local
 .pi-sessions/
+packages/eval/.cache/
+packages/eval/jobs/
 .DS_Store
 *.log

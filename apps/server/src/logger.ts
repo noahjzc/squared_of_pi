@@ -2,6 +2,10 @@ import type {
   AgentSession,
   AgentSessionEvent,
 } from "@earendil-works/pi-coding-agent";
+import {
+  type CodingPromptMode,
+  transformCodingSystemPrompt,
+} from "@squared-of-pi/shared";
 
 const MAX_PREVIEW_LEN = 600;
 
@@ -99,19 +103,30 @@ function formatContentBlocks(message: unknown): string {
   return lines.join("\n");
 }
 
-export function logSessionInit(session: AgentSession, cwd: string): void {
+export function logSessionInit(
+  session: AgentSession,
+  cwd: string,
+  promptMode: CodingPromptMode = "coding-lean",
+): void {
   const model = session.model
     ? `${session.model.provider}/${session.model.id}`
     : "none";
-  const systemPrompt = session.systemPrompt ?? "";
+  const rawSystemPrompt = session.systemPrompt ?? "";
+  let systemPrompt = rawSystemPrompt;
+  try {
+    systemPrompt = transformCodingSystemPrompt(rawSystemPrompt, promptMode);
+  } catch {
+    systemPrompt = rawSystemPrompt;
+  }
   const tools = session.agent.state.tools ?? [];
 
   console.log(
     `\n${c.cyan("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")}\n` +
       `${c.bold(c.cyan("  PI SESSION INITIALIZED"))}\n` +
-      `  ${c.gray("model:")} ${c.green(model)}\n` +
-      `  ${c.gray("cwd:  ")} ${cwd}\n` +
-      `  ${c.gray("tools:")} ${tools.length} active (${tools.map((t) => c.yellow(t.name)).join(", ")})\n` +
+      `  ${c.gray("model: ")} ${c.green(model)}\n` +
+      `  ${c.gray("prompt:")} ${c.magenta(promptMode)}\n` +
+      `  ${c.gray("cwd:   ")} ${cwd}\n` +
+      `  ${c.gray("tools: ")} ${tools.length} active (${tools.map((t) => c.yellow(t.name)).join(", ")})\n` +
       `  ${c.gray("systemPrompt:")} ${systemPrompt.length} chars\n` +
       `${c.cyan("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")}`,
   );

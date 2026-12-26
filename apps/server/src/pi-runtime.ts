@@ -4,17 +4,22 @@ import path from "node:path";
 import {
   type AgentSession,
   createAgentSession,
+  DefaultResourceLoader,
+  getAgentDir,
   getLatestCompactionEntry,
+  type InlineExtension,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
-import type {
-  ChatMessage,
-  ChatToolActivity,
-  CompactionSummaryInfo,
-  CompactResponse,
-  SessionContextUsage,
-  SessionDetail,
-  SessionSummary,
+import {
+  type ChatMessage,
+  type ChatToolActivity,
+  type CodingPromptMode,
+  type CompactionSummaryInfo,
+  type CompactResponse,
+  type SessionContextUsage,
+  type SessionDetail,
+  type SessionSummary,
+  transformCodingSystemPrompt,
 } from "@squared-of-pi/shared";
 import { logSessionInit } from "./logger.js";
 
@@ -101,19 +106,67 @@ async function applyPreferredModel(session: AgentSession): Promise<void> {
     : null;
 }
 
+const VALID_PROMPT_MODES: readonly CodingPromptMode[] = [
+  "default",
+  "coding-preamble",
+  "coding-lean",
+] as const;
+
+export function getPromptMode(): CodingPromptMode {
+  const raw = process.env.PI_PROMPT_MODE?.trim();
+  if (raw && (VALID_PROMPT_MODES as readonly string[]).includes(raw)) {
+    return raw as CodingPromptMode;
+  }
+  return "coding-lean";
+}
+
+async function createServerResourceLoader(
+  cwd: string,
+  mode: CodingPromptMode,
+): Promise<DefaultResourceLoader> {
+  const extensionFactories: InlineExtension[] =
+    mode === "default"
+      ? []
+      : [
+          {
+            name: "server-coding-prompt",
+            factory: (pi) => {
+              pi.on("before_agent_start", (event) => ({
+                systemPrompt: transformCodingSystemPrompt(
+                  event.systemPrompt,
+                  mode,
+                ),
+              }));
+            },
+          },
+        ];
+
+  const loader = new DefaultResourceLoader({
+    cwd,
+    agentDir: getAgentDir(),
+    noSkills: mode === "coding-lean",
+    extensionFactories,
+  });
+  await loader.reload();
+  return loader;
+}
+
 async function initSessionFromManager(
   sessionManager: SessionManager,
 ): Promise<AgentSession> {
   const cwd = getWorkspaceCwd();
+  const promptMode = getPromptMode();
+  const resourceLoader = await createServerResourceLoader(cwd, promptMode);
   const { session } = await createAgentSession({
     cwd,
     sessionManager,
+    resourceLoader,
   });
   await applyPreferredModel(session);
 
   if (!loggedInitOnce) {
     loggedInitOnce = true;
-    logSessionInit(session, cwd);
+    logSessionInit(session, cwd, promptMode);
   }
 
   const now = new Date().toISOString();
@@ -474,14 +527,18 @@ export async function getRuntimeStatus(): Promise<{
 }> {
   if (!resolvedModelName) {
     // Lazily inspect model without polluting disk with an empty session
+    const cwd = getWorkspaceCwd();
+    const promptMode = getPromptMode();
+    const resourceLoader = await createServerResourceLoader(cwd, promptMode);
     const { session } = await createAgentSession({
-      cwd: getWorkspaceCwd(),
-      sessionManager: SessionManager.inMemory(getWorkspaceCwd()),
+      cwd,
+      sessionManager: SessionManager.inMemory(cwd),
+      resourceLoader,
     });
     await applyPreferredModel(session);
     if (!loggedInitOnce) {
       loggedInitOnce = true;
-      logSessionInit(session, getWorkspaceCwd());
+      logSessionInit(session, cwd, promptMode);
     }
     session.dispose();
   }

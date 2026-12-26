@@ -1,0 +1,5 @@
+services:
+  main:
+    volumes:
+      - /Users/noahji/workspace/code/mine/squared_of_pi/packages/eval/harbor-modes/coding-preamble-ext.js:/root/.pi/agent/extensions/coding-preamble-ext.js:ro
+      - /Users/noahji/.agents/skills:/root/.pi/agent/skills:ro

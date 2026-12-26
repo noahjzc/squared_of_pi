@@ -9,6 +9,8 @@
   "scripts": {
     "dev:server": "pnpm --filter @squared-of-pi/server dev",
     "dev:web": "pnpm --filter @squared-of-pi/web dev",
+    "eval:run": "pnpm --filter @squared-of-pi/eval eval:run",
+    "eval:compare": "pnpm --filter @squared-of-pi/eval eval:compare",
     "typecheck": "pnpm -r typecheck"
   }
 }

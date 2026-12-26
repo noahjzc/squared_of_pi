@@ -1,0 +1,4 @@
+services:
+  main:
+    volumes:
+      - /Users/noahji/workspace/code/mine/squared_of_pi/packages/eval/harbor-modes/coding-lean-ext.js:/root/.pi/agent/extensions/coding-lean-ext.js:ro

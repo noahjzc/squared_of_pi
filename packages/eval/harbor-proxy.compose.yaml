@@ -1,0 +1,12 @@
+services:
+  main:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - HTTP_PROXY=http://host.docker.internal:1082
+      - HTTPS_PROXY=http://host.docker.internal:1082
+      - http_proxy=http://host.docker.internal:1082
+      - https_proxy=http://host.docker.internal:1082
+      - NO_PROXY=localhost,127.0.0.1,host.docker.internal
+      - no_proxy=localhost,127.0.0.1,host.docker.internal
+      - NODE_USE_ENV_PROXY=1

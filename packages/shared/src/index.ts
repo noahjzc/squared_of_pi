@@ -1,3 +1,10 @@
+export {
+  CODING_PREAMBLE,
+  type CodingPromptMode,
+  DEFAULT_PI_PREAMBLE,
+  transformCodingSystemPrompt,
+} from "./coding-prompt.js";
+
 export interface HealthResponse {
   status: "ok";
   service: string;

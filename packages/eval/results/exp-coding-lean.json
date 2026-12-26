@@ -1,0 +1,199 @@
+{
+  "name": "exp-coding-lean",
+  "suite": "hard",
+  "promptMode": "coding-lean",
+  "systemPromptChars": 2393,
+  "timestamp": "2026-12-26T17:16:55.505Z",
+  "model": "deepseek/deepseek-flash",
+  "summary": {
+    "total": 10,
+    "passed": 10,
+    "failed": 0,
+    "passRate": 1,
+    "avgTurns": 6.2,
+    "avgToolCalls": 5.6,
+    "editCalls": 7,
+    "editErrors": 0,
+    "totalDurationMs": 197242,
+    "usage": {
+      "input": 55336,
+      "cacheRead": 286848,
+      "output": 27086,
+      "totalTokens": 369270,
+      "cost": 0.050825088000000004
+    }
+  },
+  "tasks": [
+    {
+      "slug": "forth",
+      "passed": true,
+      "turns": 11,
+      "toolCalls": 8,
+      "editCalls": 2,
+      "editErrors": 0,
+      "durationMs": 63002,
+      "usage": {
+        "input": 6724,
+        "cacheRead": 52352,
+        "output": 2604,
+        "totalTokens": 61680,
+        "cost": 0.005456111999999999
+      },
+      "agentError": "Request timed out.: Connect Timeout Error (attempted address: api.deepseek.com:443, timeout: 10000ms) (UND_ERR_CONNECT_TIMEOUT)",
+      "graderOutput": "......................................................\n----------------------------------------------------------------------\nRan 54 tests in 0.001s\n\nOK"
+    },
+    {
+      "slug": "sgf-parsing",
+      "passed": true,
+      "turns": 5,
+      "toolCalls": 4,
+      "editCalls": 0,
+      "editErrors": 0,
+      "durationMs": 19648,
+      "usage": {
+        "input": 6213,
+        "cacheRead": 23936,
+        "output": 2585,
+        "totalTokens": 32734,
+        "cost": 0.005109516
+      },
+      "graderOutput": ".......................\n----------------------------------------------------------------------\nRan 23 tests in 0.001s\n\nOK"
+    },
+    {
+      "slug": "pov",
+      "passed": true,
+      "turns": 6,
+      "toolCalls": 6,
+      "editCalls": 2,
+      "editErrors": 0,
+      "durationMs": 10406,
+      "usage": {
+        "input": 4700,
+        "cacheRead": 22912,
+        "output": 1632,
+        "totalTokens": 29244,
+        "cost": 0.003505872
+      },
+      "graderOutput": "...............\n----------------------------------------------------------------------\nRan 15 tests in 0.000s\n\nOK"
+    },
+    {
+      "slug": "react",
+      "passed": true,
+      "turns": 7,
+      "toolCalls": 6,
+      "editCalls": 1,
+      "editErrors": 0,
+      "durationMs": 24058,
+      "usage": {
+        "input": 8105,
+        "cacheRead": 46336,
+        "output": 4527,
+        "totalTokens": 58968,
+        "cost": 0.008141915999999999
+      },
+      "graderOutput": "..............\n----------------------------------------------------------------------\nRan 14 tests in 0.000s\n\nOK"
+    },
+    {
+      "slug": "rest-api",
+      "passed": true,
+      "turns": 5,
+      "toolCalls": 5,
+      "editCalls": 0,
+      "editErrors": 0,
+      "durationMs": 9212,
+      "usage": {
+        "input": 4472,
+        "cacheRead": 18432,
+        "output": 1925,
+        "totalTokens": 24829,
+        "cost": 0.003762192
+      },
+      "graderOutput": ".........\n----------------------------------------------------------------------\nRan 9 tests in 0.000s\n\nOK"
+    },
+    {
+      "slug": "zebra-puzzle",
+      "passed": true,
+      "turns": 6,
+      "toolCalls": 5,
+      "editCalls": 1,
+      "editErrors": 0,
+      "durationMs": 9974,
+      "usage": {
+        "input": 2662,
+        "cacheRead": 13568,
+        "output": 1192,
+        "totalTokens": 17422,
+        "cost": 0.002310408
+      },
+      "graderOutput": "..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK"
+    },
+    {
+      "slug": "paasio",
+      "passed": true,
+      "turns": 6,
+      "toolCalls": 7,
+      "editCalls": 0,
+      "editErrors": 0,
+      "durationMs": 32231,
+      "usage": {
+        "input": 8913,
+        "cacheRead": 51840,
+        "output": 8030,
+        "totalTokens": 68783,
+        "cost": 0.012620939999999999
+      },
+      "graderOutput": ".........................\n----------------------------------------------------------------------\nRan 25 tests in 0.063s\n\nOK"
+    },
+    {
+      "slug": "go-counting",
+      "passed": true,
+      "turns": 6,
+      "toolCalls": 6,
+      "editCalls": 0,
+      "editErrors": 0,
+      "durationMs": 8947,
+      "usage": {
+        "input": 4127,
+        "cacheRead": 21248,
+        "output": 1568,
+        "totalTokens": 26943,
+        "cost": 0.003247188
+      },
+      "graderOutput": "...........\n----------------------------------------------------------------------\nRan 11 tests in 0.000s\n\nOK"
+    },
+    {
+      "slug": "dot-dsl",
+      "passed": true,
+      "turns": 5,
+      "toolCalls": 5,
+      "editCalls": 1,
+      "editErrors": 0,
+      "durationMs": 10965,
+      "usage": {
+        "input": 4009,
+        "cacheRead": 16384,
+        "output": 1468,
+        "totalTokens": 21861,
+        "cost": 0.003062604
+      },
+      "graderOutput": "............\n----------------------------------------------------------------------\nRan 12 tests in 0.000s\n\nOK"
+    },
+    {
+      "slug": "poker",
+      "passed": true,
+      "turns": 5,
+      "toolCalls": 4,
+      "editCalls": 0,
+      "editErrors": 0,
+      "durationMs": 8799,
+      "usage": {
+        "input": 5411,
+        "cacheRead": 19840,
+        "output": 1555,
+        "totalTokens": 26806,
+        "cost": 0.00360834
+      },
+      "graderOutput": ".....................................\n----------------------------------------------------------------------\nRan 37 tests in 0.001s\n\nOK"
+    }
+  ]
+}
