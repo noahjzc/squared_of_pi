@@ -1,0 +1,95 @@
+export interface HealthResponse {
+  status: "ok";
+  service: string;
+  piSdkReady: boolean;
+  model: string | null;
+  cwd: string;
+  sessionDir: string;
+  timestamp: string;
+}
+
+export interface WorkspaceResponse {
+  cwd: string;
+}
+
+export interface UpdateWorkspaceRequest {
+  cwd: string;
+}
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+}
+
+export interface SessionContextUsage {
+  tokens: number | null;
+  contextWindow: number;
+  percent: number | null;
+}
+
+export interface CompactionSummaryInfo {
+  id: string;
+  timestamp: string;
+  tokensBefore: number;
+  summary: string;
+}
+
+export interface ChatToolActivity {
+  toolCallId: string;
+  toolName: string;
+  status: "running" | "done" | "error";
+  args?: string;
+  result?: string;
+  durationMs?: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  thinking?: string;
+  tools?: ChatToolActivity[];
+  error?: string;
+}
+
+export interface SessionDetail {
+  session: SessionSummary;
+  messages: ChatMessage[];
+  contextUsage: SessionContextUsage | null;
+  latestCompaction: CompactionSummaryInfo | null;
+}
+
+export interface CompactRequest {
+  instructions?: string;
+}
+
+export interface CompactResponse {
+  summary: string;
+  tokensBefore: number;
+  estimatedTokensAfter?: number;
+  contextUsage: SessionContextUsage | null;
+}
+
+export interface ChatRequest {
+  sessionId?: string;
+  prompt: string;
+}
+
+export type ChatStreamEvent =
+  | { type: "session_ready"; session: SessionSummary }
+  | { type: "thinking_delta"; delta: string }
+  | { type: "text_delta"; delta: string }
+  | { type: "tool_start"; toolCallId: string; toolName: string; args?: string }
+  | {
+      type: "tool_end";
+      toolCallId: string;
+      toolName: string;
+      isError: boolean;
+      result?: string;
+      durationMs?: number;
+    }
+  | { type: "done"; aborted: boolean }
+  | { type: "error"; message: string };

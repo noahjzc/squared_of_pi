@@ -1,0 +1,14 @@
+{
+  "name": "squared-of-pi",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.5.2",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "dev:server": "pnpm --filter @squared-of-pi/server dev",
+    "dev:web": "pnpm --filter @squared-of-pi/web dev",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

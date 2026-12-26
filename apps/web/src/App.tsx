@@ -1,0 +1,538 @@
+import { Button } from "@base-ui/react/button";
+import { CompactionBanner } from "@/components/compaction-banner";
+import {
+  ChatContainerContent,
+  ChatContainerRoot,
+  ChatContainerScrollAnchor,
+} from "@/components/prompt-kit/chat-container";
+import { Message, MessageContent } from "@/components/prompt-kit/message";
+import {
+  PromptInput,
+  PromptInputActions,
+  PromptInputTextarea,
+} from "@/components/prompt-kit/prompt-input";
+import { Reasoning } from "@/components/prompt-kit/reasoning";
+import { ToolCard } from "@/components/prompt-kit/tool-card";
+import { SessionSidebar } from "@/components/session-sidebar";
+import { WorkspacePicker } from "@/components/workspace-picker";
+import {
+  compactSessionById,
+  createSession,
+  deleteSessionById,
+  fetchSessionDetail,
+  fetchSessions,
+  updateWorkspaceCwd,
+} from "@/lib/sessions-api";
+import { streamChat } from "@/lib/sse";
+import { cn } from "@/lib/utils";
+import type {
+  ChatMessage,
+  CompactionSummaryInfo,
+  HealthResponse,
+  SessionContextUsage,
+  SessionSummary,
+} from "@squared-of-pi/shared";
+import { ArrowUp, Loader2, Minimize2, Square } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+function formatCompactTokens(n: number | null): string {
+  if (n === null) return "—";
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
+
+export function App() {
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [contextUsage, setContextUsage] = useState<SessionContextUsage | null>(
+    null,
+  );
+  const [latestCompaction, setLatestCompaction] =
+    useState<CompactionSummaryInfo | null>(null);
+  const [compactNotice, setCompactNotice] = useState<string | null>(null);
+  const [isCompacting, setIsCompacting] = useState(false);
+
+  const [input, setInput] = useState("");
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [isLoadingSession, setIsLoadingSession] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const list = await fetchSessions();
+      setSessions(list);
+      return list;
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const syncSessionMetadata = useCallback(async (id: string) => {
+    try {
+      const detail = await fetchSessionDetail(id);
+      setContextUsage(detail.contextUsage);
+      setLatestCompaction(detail.latestCompaction);
+    } catch {
+      // ignore transient metadata refresh failure
+    }
+  }, []);
+
+  const handleSelectSession = useCallback(async (id: string) => {
+    setActiveSessionId(id);
+    setCompactNotice(null);
+    setIsLoadingSession(true);
+    try {
+      const detail = await fetchSessionDetail(id);
+      setMessages(detail.messages);
+      setContextUsage(detail.contextUsage);
+      setLatestCompaction(detail.latestCompaction);
+    } catch {
+      setMessages([]);
+      setContextUsage(null);
+      setLatestCompaction(null);
+    } finally {
+      setIsLoadingSession(false);
+    }
+  }, []);
+
+  const loadHealth = useCallback(async () => {
+    try {
+      const res = await fetch("/api/health");
+      const data = res.ok ? ((await res.json()) as HealthResponse) : null;
+      setHealth(data);
+    } catch {
+      setHealth(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHealth();
+
+    void refreshSessions().then((list) => {
+      const latest = list[0];
+      if (latest) {
+        void handleSelectSession(latest.id);
+      }
+    });
+  }, [loadHealth, refreshSessions, handleSelectSession]);
+
+  const handleSwitchWorkspace = async (nextCwd: string) => {
+    await updateWorkspaceCwd(nextCwd);
+    setActiveSessionId(null);
+    setMessages([]);
+    setContextUsage(null);
+    setLatestCompaction(null);
+    setCompactNotice(null);
+
+    await loadHealth();
+    const list = await refreshSessions();
+    const latest = list[0];
+    if (latest) {
+      await handleSelectSession(latest.id);
+    }
+  };
+
+  const handleCreateSession = async () => {
+    if (isStreaming || isCompacting) return;
+    const created = await createSession();
+    setSessions((prev) => [created, ...prev]);
+    setActiveSessionId(created.id);
+    setMessages([]);
+    setContextUsage(null);
+    setLatestCompaction(null);
+    setCompactNotice(null);
+  };
+
+  const handleDeleteSession = async (id: string) => {
+    if (isStreaming || isCompacting) return;
+    await deleteSessionById(id);
+    const nextList = sessions.filter((s) => s.id !== id);
+    setSessions(nextList);
+
+    if (activeSessionId === id) {
+      const next = nextList[0];
+      if (next) {
+        await handleSelectSession(next.id);
+      } else {
+        setActiveSessionId(null);
+        setMessages([]);
+        setContextUsage(null);
+        setLatestCompaction(null);
+      }
+    }
+  };
+
+  const handleCompact = async () => {
+    if (!activeSessionId || isStreaming || isCompacting) return;
+    setIsCompacting(true);
+    setCompactNotice(null);
+    try {
+      const res = await compactSessionById(activeSessionId);
+      const afterText =
+        res.estimatedTokensAfter !== undefined
+          ? ` → 约 ${res.estimatedTokensAfter.toLocaleString()} tokens`
+          : "";
+      setCompactNotice(
+        `压缩完成（压缩前 ${res.tokensBefore.toLocaleString()} tokens${afterText}）`,
+      );
+      await handleSelectSession(activeSessionId);
+      await refreshSessions();
+    } catch (err) {
+      setCompactNotice(
+        err instanceof Error ? `无法压缩: ${err.message}` : "压缩失败",
+      );
+    } finally {
+      setIsCompacting(false);
+    }
+  };
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+    if (activeSessionId) {
+      void fetch("/api/chat/abort", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: activeSessionId }),
+      });
+    }
+  };
+
+  const handleSubmit = async () => {
+    const prompt = input.trim();
+    if (!prompt || isStreaming || isCompacting) return;
+
+    setCompactNotice(null);
+
+    const userMsg: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: prompt,
+    };
+    const assistantId = crypto.randomUUID();
+    const assistantMsg: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      tools: [],
+    };
+
+    setInput("");
+    setMessages((prev) => [...prev, userMsg, assistantMsg]);
+    setIsStreaming(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let currentSessionId = activeSessionId;
+
+    try {
+      await streamChat(
+        { sessionId: activeSessionId ?? undefined, prompt },
+        (event) => {
+          if (event.type === "session_ready") {
+            currentSessionId = event.session.id;
+            setActiveSessionId(event.session.id);
+            setSessions((prev) => {
+              const exists = prev.some((s) => s.id === event.session.id);
+              return exists ? prev : [event.session, ...prev];
+            });
+            return;
+          }
+
+          setMessages((prev) =>
+            prev.map((msg) => {
+              if (msg.id !== assistantId) return msg;
+              if (event.type === "thinking_delta") {
+                return {
+                  ...msg,
+                  thinking: (msg.thinking ?? "") + event.delta,
+                };
+              }
+              if (event.type === "text_delta") {
+                return { ...msg, content: msg.content + event.delta };
+              }
+              if (event.type === "tool_start") {
+                return {
+                  ...msg,
+                  tools: [
+                    ...(msg.tools ?? []),
+                    {
+                      toolCallId: event.toolCallId,
+                      toolName: event.toolName,
+                      status: "running",
+                      args: event.args,
+                    },
+                  ],
+                };
+              }
+              if (event.type === "tool_end") {
+                return {
+                  ...msg,
+                  tools: (msg.tools ?? []).map((t) =>
+                    t.toolCallId === event.toolCallId
+                      ? {
+                          ...t,
+                          status: event.isError ? "error" : "done",
+                          result: event.result,
+                          durationMs: event.durationMs,
+                        }
+                      : t,
+                  ),
+                };
+              }
+              if (event.type === "error") {
+                return { ...msg, error: event.message };
+              }
+              return msg;
+            }),
+          );
+        },
+        controller.signal,
+      );
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        const message = err instanceof Error ? err.message : "Unknown error";
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantId ? { ...msg, error: message } : msg,
+          ),
+        );
+      }
+    } finally {
+      abortRef.current = null;
+      setIsStreaming(false);
+      await refreshSessions();
+      if (currentSessionId) {
+        await syncSessionMetadata(currentSessionId);
+      }
+    }
+  };
+
+  const usagePercent = contextUsage?.percent ?? 0;
+
+  return (
+    <div className="flex h-screen bg-zinc-950 text-zinc-100">
+      <SessionSidebar
+        sessions={sessions}
+        activeSessionId={activeSessionId}
+        disabled={isStreaming || isCompacting}
+        onCreate={() => void handleCreateSession()}
+        onSelect={(id) => void handleSelectSession(id)}
+        onDelete={(id) => void handleDeleteSession(id)}
+      />
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 px-4">
+          <div className="flex items-center gap-2">
+            <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] text-zinc-400">
+              Step 2.3
+            </span>
+            {health?.cwd && (
+              <WorkspacePicker
+                cwd={health.cwd}
+                disabled={isStreaming || isCompacting}
+                onChange={handleSwitchWorkspace}
+              />
+            )}
+            {activeSessionId && (
+              <span className="hidden font-mono text-[11px] text-zinc-500 sm:inline">
+                session: {activeSessionId.slice(0, 8)}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-3 text-xs">
+            {contextUsage && (
+              <div className="flex items-center gap-2">
+                <div className="flex flex-col items-end">
+                  <span className="font-mono text-[11px] text-zinc-300">
+                    {formatCompactTokens(contextUsage.tokens)} /{" "}
+                    {formatCompactTokens(contextUsage.contextWindow)}
+                    {contextUsage.percent !== null
+                      ? ` (${contextUsage.percent.toFixed(1)}%)`
+                      : ""}
+                  </span>
+                  <div className="mt-0.5 h-1 w-24 overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className={cn(
+                        "h-full transition-all",
+                        usagePercent >= 80
+                          ? "bg-rose-500"
+                          : usagePercent >= 60
+                            ? "bg-amber-400"
+                            : "bg-emerald-400",
+                      )}
+                      style={{ width: `${Math.min(usagePercent, 100)}%` }}
+                    />
+                  </div>
+                </div>
+
+                <Button
+                  onClick={() => void handleCompact()}
+                  disabled={
+                    !activeSessionId ||
+                    messages.length === 0 ||
+                    isStreaming ||
+                    isCompacting
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+                >
+                  {isCompacting ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Minimize2 className="h-3 w-3" />
+                  )}
+                  压缩
+                </Button>
+              </div>
+            )}
+
+            <div className="text-zinc-400">
+              {health ? (
+                health.model ? (
+                  <span className="font-mono text-emerald-400">
+                    {health.model}
+                  </span>
+                ) : (
+                  <span className="text-amber-400">未检测到模型/API Key</span>
+                )
+              ) : (
+                <span className="text-rose-400">后端未连接</span>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {compactNotice && (
+          <div className="border-b border-zinc-800/80 bg-zinc-900/70 px-4 py-1.5 text-center text-xs text-zinc-300">
+            {compactNotice}
+          </div>
+        )}
+
+        <ChatContainerRoot className="flex-1">
+          <ChatContainerContent className="mx-auto max-w-3xl gap-4 px-4 py-6">
+            {latestCompaction && (
+              <CompactionBanner compaction={latestCompaction} />
+            )}
+
+            {isLoadingSession ? (
+              <div className="my-auto py-24 text-center text-xs text-zinc-500">
+                加载会话历史中...
+              </div>
+            ) : messages.length === 0 ? (
+              <div className="my-auto py-24 text-center">
+                <p className="text-base font-medium text-zinc-200">
+                  开始一个新的 Pi 会话
+                </p>
+                <p className="mt-1 text-xs text-zinc-500">
+                  对话会自动持久化为 Pi 原生 JSONL 文件，右上角可实时观察上下文占比与手动压缩
+                </p>
+              </div>
+            ) : (
+              messages.map((msg, idx) => {
+                const isLastStreaming =
+                  isStreaming &&
+                  idx === messages.length - 1 &&
+                  msg.role === "assistant";
+                const isThinkingNow = isLastStreaming && !msg.content;
+
+                return (
+                  <Message
+                    key={msg.id}
+                    className={
+                      msg.role === "user" ? "justify-end" : "justify-start"
+                    }
+                  >
+                    <div
+                      className={
+                        msg.role === "user"
+                          ? "max-w-[80%]"
+                          : "w-full max-w-[90%] space-y-2"
+                      }
+                    >
+                      {msg.thinking && (
+                        <Reasoning
+                          content={msg.thinking}
+                          isStreaming={isThinkingNow}
+                        />
+                      )}
+
+                      {msg.tools && msg.tools.length > 0 && (
+                        <div className="space-y-1.5">
+                          {msg.tools.map((tool) => (
+                            <ToolCard key={tool.toolCallId} tool={tool} />
+                          ))}
+                        </div>
+                      )}
+
+                      {(msg.content || msg.role === "user") && (
+                        <MessageContent
+                          markdown={msg.role === "assistant"}
+                          className={
+                            msg.role === "user"
+                              ? "whitespace-pre-wrap bg-zinc-800 text-zinc-100"
+                              : "border border-zinc-800/80 bg-zinc-900/70"
+                          }
+                        >
+                          {msg.content}
+                        </MessageContent>
+                      )}
+
+                      {msg.error && (
+                        <div className="rounded-lg border border-rose-900/80 bg-rose-950/50 px-3 py-2 text-xs text-rose-300">
+                          {msg.error}
+                        </div>
+                      )}
+                    </div>
+                  </Message>
+                );
+              })
+            )}
+            <ChatContainerScrollAnchor />
+          </ChatContainerContent>
+        </ChatContainerRoot>
+
+        <footer className="shrink-0 border-t border-zinc-800/80 px-4 py-3">
+          <div className="mx-auto max-w-3xl">
+            <PromptInput
+              value={input}
+              onValueChange={setInput}
+              isLoading={isStreaming || isCompacting}
+              onSubmit={() => void handleSubmit()}
+            >
+              <PromptInputTextarea placeholder="向 Pi 提问或让它查看当前目录..." />
+              <PromptInputActions>
+                <span className="text-[11px] text-zinc-500">
+                  {isCompacting
+                    ? "正在压缩上下文..."
+                    : isStreaming
+                      ? "Agent 正在运行..."
+                      : "Enter 发送 · Shift+Enter 换行"}
+                </span>
+                {isStreaming ? (
+                  <Button
+                    onClick={handleStop}
+                    aria-label="停止生成"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-rose-600 text-white transition hover:bg-rose-500"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                  </Button>
+                ) : (
+                  <Button
+                    onClick={() => void handleSubmit()}
+                    disabled={!input.trim() || isCompacting}
+                    aria-label="发送消息"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-zinc-100 text-zinc-900 transition hover:bg-zinc-200 disabled:opacity-40"
+                  >
+                    <ArrowUp className="h-4 w-4" />
+                  </Button>
+                )}
+              </PromptInputActions>
+            </PromptInput>
+          </div>
+        </footer>
+      </div>
+    </div>
+  );
+}
