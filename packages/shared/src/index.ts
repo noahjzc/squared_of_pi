@@ -31,6 +31,7 @@ export interface WorkspaceResponse {
 export interface UpdateWorkspaceRequest {
   projects?: string[];
   cwd?: string;
+  sessionId?: string;
 }
 
 export interface DirectoryChild {

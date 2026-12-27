@@ -184,4 +184,56 @@ describe("Live Model Switcher & Native Session Tree (/tree)", () => {
       fs.rmSync(wsB, { recursive: true, force: true });
     }
   });
+
+  it("persists multi-root projects[] inside session JSONL and restores exact subprojects on reload", async () => {
+    const prevSessionDir = process.env.PI_SESSION_DIR;
+    const prevProjects = getWorkspaceProjectPaths();
+    const tmpSessionDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-jsonl-ws-"));
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "pi-multi-root-"));
+    const svcA = path.join(parent, "Finance");
+    const svcB = path.join(parent, "Procurement");
+    const otherWs = fs.mkdtempSync(path.join(os.tmpdir(), "pi-other-ws-"));
+    fs.mkdirSync(svcA, { recursive: true });
+    fs.mkdirSync(svcB, { recursive: true });
+    process.env.PI_SESSION_DIR = tmpSessionDir;
+
+    try {
+      await setWorkspaceProjects({ projects: [otherWs] });
+      const created = await createNewSession();
+      created.session.sessionManager.appendMessage({
+        role: "user",
+        content: [{ type: "text", text: "Keep this message intact" }],
+        timestamp: Date.now(),
+      });
+
+      // Update the active session in-place to multi-root [Finance, Procurement]
+      await setWorkspaceProjects({
+        projects: [svcA, svcB],
+        sessionId: created.summary.id,
+      });
+      assert.equal(getWorkspaceCwd(), parent);
+      assert.deepEqual(getWorkspaceProjectPaths(), [svcA, svcB]);
+
+      // Switch away to otherWs (also clears session cache) and remove workspace-state.json
+      await setWorkspaceProjects({ projects: [otherWs] });
+      const stateFile = path.join(tmpSessionDir, "workspace-state.json");
+      if (fs.existsSync(stateFile)) fs.unlinkSync(stateFile);
+
+      // Re-opening the session should recover exact [svcA, svcB] from its JSONL custom entry
+      const detail = await getSessionDetail(created.summary.id);
+      assert.ok(detail);
+      assert.equal(detail.messages[0]?.content, "Keep this message intact");
+      assert.equal(getWorkspaceCwd(), parent);
+      assert.deepEqual(getWorkspaceProjectPaths(), [svcA, svcB]);
+
+      await deleteSession(created.summary.id);
+    } finally {
+      await setWorkspaceProjects({ projects: prevProjects });
+      if (prevSessionDir === undefined) delete process.env.PI_SESSION_DIR;
+      else process.env.PI_SESSION_DIR = prevSessionDir;
+      fs.rmSync(tmpSessionDir, { recursive: true, force: true });
+      fs.rmSync(parent, { recursive: true, force: true });
+      fs.rmSync(otherWs, { recursive: true, force: true });
+    }
+  });
 });

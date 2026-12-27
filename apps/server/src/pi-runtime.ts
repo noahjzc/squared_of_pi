@@ -167,13 +167,26 @@ export async function setWorkspaceProjects(
   }
 
   const nextCwd = computeCommonAncestorDir(deduped);
+  const targetSessionId = input.sessionId?.trim() || undefined;
   const unchanged =
+    !targetSessionId &&
     nextCwd === activeWorkspaceCwd &&
     deduped.length === activeWorkspaceProjects.length &&
     deduped.every((p, i) => p === activeWorkspaceProjects[i]);
 
   if (unchanged) {
     return getWorkspaceInfo();
+  }
+
+  if (targetSessionId) {
+    const existingSession = await getOrOpenSession(targetSessionId);
+    if (existingSession) {
+      existingSession.sessionManager.appendCustomEntry(
+        WORKSPACE_CUSTOM_ENTRY_TYPE,
+        { projects: deduped },
+      );
+    }
+    sessionProjectsMap.set(targetSessionId, deduped);
   }
 
   await disposeCachedSessions();
@@ -183,7 +196,7 @@ export async function setWorkspaceProjects(
   savePersistedWorkspaceState();
 
   console.log(
-    `\x1b[36m[workspace]\x1b[0m switched cwd -> ${activeWorkspaceCwd} (projects=${activeWorkspaceProjects.map((p) => path.basename(p)).join(", ")})`,
+    `\x1b[36m[workspace]\x1b[0m switched cwd -> ${activeWorkspaceCwd} (projects=${activeWorkspaceProjects.map((p) => path.basename(p)).join(", ")}${targetSessionId ? `, session=${targetSessionId.slice(0, 8)}` : ""})`,
   );
   return getWorkspaceInfo();
 }
@@ -201,7 +214,32 @@ interface PersistedWorkspaceState {
 }
 
 const WORKSPACE_STATE_FILENAME = "workspace-state.json";
+const WORKSPACE_CUSTOM_ENTRY_TYPE = "squared_of_pi:workspace";
 const sessionProjectsMap = new Map<string, string[]>();
+
+function extractProjectsFromEntries(
+  entries: ReadonlyArray<unknown>,
+): string[] | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const raw = entries[i] as Record<string, unknown> | undefined;
+    if (
+      raw &&
+      raw.type === "custom" &&
+      raw.customType === WORKSPACE_CUSTOM_ENTRY_TYPE &&
+      raw.data &&
+      typeof raw.data === "object"
+    ) {
+      const list = (raw.data as Record<string, unknown>).projects;
+      if (Array.isArray(list)) {
+        const valid = filterValidDirs(
+          list.filter((x): x is string => typeof x === "string"),
+        );
+        if (valid.length > 0) return valid;
+      }
+    }
+  }
+  return null;
+}
 
 function getWorkspaceStatePath(): string {
   return path.join(getSessionDir(), WORKSPACE_STATE_FILENAME);
@@ -290,7 +328,12 @@ function loadPersistedWorkspaceState(): void {
 function resolveSessionProjects(
   sessionId: string,
   fallbackCwd?: string,
+  entries?: ReadonlyArray<unknown>,
 ): string[] | null {
+  if (entries) {
+    const fromJsonl = extractProjectsFromEntries(entries);
+    if (fromJsonl && fromJsonl.length > 0) return fromJsonl;
+  }
   const saved = sessionProjectsMap.get(sessionId);
   if (saved) {
     const valid = filterValidDirs(saved);
@@ -307,6 +350,7 @@ function syncWorkspaceToSession(session: AgentSession): void {
   const targetProjects = resolveSessionProjects(
     session.sessionId,
     session.sessionManager.getCwd(),
+    session.sessionManager.getEntries(),
   );
   if (!targetProjects || targetProjects.length === 0) return;
 
@@ -906,7 +950,11 @@ export async function createNewSession(): Promise<{
 }> {
   const manager = SessionManager.create(getWorkspaceCwd(), getSessionDir());
   const session = await initSessionFromManager(manager);
-  sessionProjectsMap.set(session.sessionId, [...activeWorkspaceProjects]);
+  const boundProjects = [...activeWorkspaceProjects];
+  session.sessionManager.appendCustomEntry(WORKSPACE_CUSTOM_ENTRY_TYPE, {
+    projects: boundProjects,
+  });
+  sessionProjectsMap.set(session.sessionId, boundProjects);
   savePersistedWorkspaceState();
   return { session, summary: buildSessionSummary(session) };
 }
@@ -930,12 +978,20 @@ export async function getOrOpenSession(
     headerCwd = match.cwd || cwd;
   }
 
-  const targetProjects = resolveSessionProjects(sessionId, headerCwd);
+  const probeManager = SessionManager.open(filePath, sessionDir, headerCwd);
+  const targetProjects = resolveSessionProjects(
+    sessionId,
+    probeManager.getCwd() || headerCwd,
+    probeManager.getEntries(),
+  );
   const openCwd = targetProjects
     ? computeCommonAncestorDir(targetProjects)
     : cwd;
 
-  const manager = SessionManager.open(filePath, sessionDir, openCwd);
+  const manager =
+    openCwd === probeManager.getCwd()
+      ? probeManager
+      : SessionManager.open(filePath, sessionDir, openCwd);
   return initSessionFromManager(manager, targetProjects ?? undefined);
 }
 

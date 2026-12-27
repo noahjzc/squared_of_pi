@@ -198,12 +198,10 @@ export function App() {
   ]);
 
   const handleSwitchWorkspace = async (projects: string[]) => {
-    const updated = await updateWorkspace({ projects });
-    setActiveSessionId(null);
-    setMessages([]);
-    setContextUsage(null);
-    setLatestCompaction(null);
-    setCompactNotice(null);
+    const updated = await updateWorkspace({
+      projects,
+      ...(activeSessionId ? { sessionId: activeSessionId } : {}),
+    });
 
     await Promise.all([
       loadHealth(),
@@ -212,9 +210,16 @@ export function App() {
       loadGitDiff(),
     ]);
     const list = await refreshSessions();
-    const matchingLatest = list.find((s) => s.cwd === updated.cwd);
-    if (matchingLatest) {
-      await handleSelectSession(matchingLatest.id);
+
+    if (!activeSessionId) {
+      setMessages([]);
+      setContextUsage(null);
+      setLatestCompaction(null);
+      setCompactNotice(null);
+      const matchingLatest = list.find((s) => s.cwd === updated.cwd);
+      if (matchingLatest) {
+        await handleSelectSession(matchingLatest.id);
+      }
     }
   };
 
