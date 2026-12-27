@@ -2,12 +2,14 @@ import type {
   CompactResponse,
   GitDiffResponse,
   GitRevertRequest,
+  McpServersResponse,
   ModelsResponse,
   NavigateTreeRequest,
   NavigateTreeResponse,
   SessionDetail,
   SessionSummary,
   SessionTreeResponse,
+  UpdateMcpServerRequest,
   UpdateModelRequest,
   UpdateSkillsRequest,
   UpdateWorkspaceRequest,
@@ -157,6 +159,28 @@ export async function navigateSessionTreeById(
     },
   );
   const data = (await res.json()) as NavigateTreeResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function fetchMcpServers(): Promise<McpServersResponse> {
+  const res = await fetch("/api/mcp");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as McpServersResponse;
+}
+
+export async function updateMcpServer(
+  name: string,
+  req: UpdateMcpServerRequest,
+): Promise<McpServersResponse> {
+  const res = await fetch(`/api/mcp/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  const data = (await res.json()) as McpServersResponse & { error?: string };
   if (!res.ok) {
     throw new Error(data.error ?? `HTTP ${res.status}`);
   }

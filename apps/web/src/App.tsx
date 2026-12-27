@@ -21,6 +21,7 @@ import {
 import { Reasoning } from "@/components/prompt-kit/reasoning";
 import { ToolActivityGroup } from "@/components/prompt-kit/tool-group";
 import { GitDiffDrawer } from "@/components/git-diff-drawer";
+import { McpPicker } from "@/components/mcp-picker";
 import { ModelPicker } from "@/components/model-picker";
 import { SessionSidebar } from "@/components/session-sidebar";
 import { SessionTreeDrawer } from "@/components/session-tree-drawer";
@@ -31,11 +32,13 @@ import {
   createSession,
   deleteSessionById,
   fetchGitDiff,
+  fetchMcpServers,
   fetchSessionDetail,
   fetchSessions,
   fetchWorkspaceSkills,
   navigateSessionTreeById,
   revertGitFile,
+  updateMcpServer,
   updateModel,
   updateWorkspace,
   updateWorkspaceSkills,
@@ -48,8 +51,10 @@ import type {
   GitDiffResponse,
   GitRevertRequest,
   HealthResponse,
+  McpServersResponse,
   SessionContextUsage,
   SessionSummary,
+  UpdateMcpServerRequest,
   UpdateSkillsRequest,
   WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
@@ -69,6 +74,7 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [workspaceSkills, setWorkspaceSkills] =
     useState<WorkspaceSkillsResponse | null>(null);
+  const [mcpServers, setMcpServers] = useState<McpServersResponse | null>(null);
   const [gitDiff, setGitDiff] = useState<GitDiffResponse | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -143,6 +149,15 @@ export function App() {
     }
   }, []);
 
+  const loadMcpServers = useCallback(async () => {
+    try {
+      const data = await fetchMcpServers();
+      setMcpServers(data);
+    } catch {
+      setMcpServers(null);
+    }
+  }, []);
+
   const loadGitDiff = useCallback(async () => {
     try {
       const data = await fetchGitDiff();
@@ -155,6 +170,7 @@ export function App() {
   useEffect(() => {
     void loadHealth();
     void loadWorkspaceSkills();
+    void loadMcpServers();
     void loadGitDiff();
 
     void refreshSessions().then((list) => {
@@ -166,6 +182,7 @@ export function App() {
   }, [
     loadHealth,
     loadWorkspaceSkills,
+    loadMcpServers,
     loadGitDiff,
     refreshSessions,
     handleSelectSession,
@@ -179,12 +196,25 @@ export function App() {
     setLatestCompaction(null);
     setCompactNotice(null);
 
-    await Promise.all([loadHealth(), loadWorkspaceSkills(), loadGitDiff()]);
+    await Promise.all([
+      loadHealth(),
+      loadWorkspaceSkills(),
+      loadMcpServers(),
+      loadGitDiff(),
+    ]);
     const list = await refreshSessions();
     const latest = list[0];
     if (latest) {
       await handleSelectSession(latest.id);
     }
+  };
+
+  const handleUpdateMcpServer = async (
+    name: string,
+    patch: UpdateMcpServerRequest,
+  ) => {
+    const updated = await updateMcpServer(name, patch);
+    setMcpServers(updated);
   };
 
   const handleRevertGitFile = async (req: GitRevertRequest) => {
@@ -436,6 +466,12 @@ export function App() {
               data={workspaceSkills}
               disabled={isStreaming || isCompacting}
               onUpdate={handleUpdateSkills}
+            />
+            <McpPicker
+              data={mcpServers}
+              disabled={isStreaming || isCompacting}
+              onRefresh={loadMcpServers}
+              onUpdate={handleUpdateMcpServer}
             />
             <GitDiffDrawer
               data={gitDiff}

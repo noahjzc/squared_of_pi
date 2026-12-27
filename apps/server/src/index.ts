@@ -7,6 +7,7 @@ import type {
   GitRevertRequest,
   HealthResponse,
   NavigateTreeRequest,
+  UpdateMcpServerRequest,
   UpdateModelRequest,
   UpdateSkillsRequest,
   UpdateWorkspaceRequest,
@@ -31,6 +32,7 @@ import {
   getSessionDetail,
   getSessionTree,
   getWorkspaceInfo,
+  getWorkspaceMcpServers,
   getWorkspaceProjectPaths,
   getWorkspaceProjects,
   getWorkspaceSkills,
@@ -40,6 +42,7 @@ import {
   setWorkspaceProjects,
   switchModel,
   touchSession,
+  updateWorkspaceMcpServer,
   updateWorkspaceSkills,
 } from "./pi-runtime.js";
 
@@ -123,6 +126,23 @@ app.put("/api/skills", async (c) => {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to update skills";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.get("/api/mcp", (c) => {
+  return c.json(getWorkspaceMcpServers());
+});
+
+app.put("/api/mcp/:name", async (c) => {
+  const name = c.req.param("name");
+  const body = (await c.req.json().catch(() => ({}))) as UpdateMcpServerRequest;
+  try {
+    const data = await updateWorkspaceMcpServer(name, body);
+    return c.json(data);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to update MCP server";
     return c.json({ error: message }, 400);
   }
 });

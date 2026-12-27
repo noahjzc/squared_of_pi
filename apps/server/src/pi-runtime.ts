@@ -3,6 +3,8 @@ import path from "node:path";
 import {
   type AgentSession,
   createAgentSession,
+  createMcpExtension,
+  createToolSearchExtension,
   DefaultResourceLoader,
   getAgentDir,
   getLatestCompactionEntry,
@@ -16,6 +18,7 @@ import {
   type CodingPromptMode,
   type CompactionSummaryInfo,
   type CompactResponse,
+  type McpServersResponse,
   type ModelOption,
   type ModelsResponse,
   type NavigateTreeResponse,
@@ -26,6 +29,7 @@ import {
   type SessionTreeNodeKind,
   type SessionTreeResponse,
   transformCodingSystemPrompt,
+  type UpdateMcpServerRequest,
   type UpdateSkillsRequest,
   type UpdateWorkspaceRequest,
   type WorkspaceProject,
@@ -35,6 +39,7 @@ import {
 import { createRepoMapTool, createWowMapTool } from "@squared-of-pi/tools";
 import { expandHomeDir } from "./git-diff.js";
 import { logSessionInit } from "./logger.js";
+import { listMcpServers, updateUserMcpServer } from "./mcp-config.js";
 import {
   detectMultiProjectStack,
   detectWorkspaceStack,
@@ -353,6 +358,26 @@ export async function updateWorkspaceSkills(
   return getWorkspaceSkills();
 }
 
+export function getWorkspaceMcpServers(): McpServersResponse {
+  const cwd = getWorkspaceCwd();
+  const toolNames = new Set<string>();
+  for (const entry of sessionCache.values()) {
+    for (const tool of entry.session.getAllTools()) {
+      toolNames.add(tool.name);
+    }
+  }
+  return listMcpServers(cwd, Array.from(toolNames));
+}
+
+export async function updateWorkspaceMcpServer(
+  name: string,
+  patch: UpdateMcpServerRequest,
+): Promise<McpServersResponse> {
+  updateUserMcpServer(name, patch);
+  await disposeCachedSessions();
+  return getWorkspaceMcpServers();
+}
+
 async function applyPreferredModel(session: AgentSession): Promise<void> {
   const preferredModel = session.modelRuntime.getModel(
     activeProvider,
@@ -494,30 +519,38 @@ async function createServerResourceLoader(
   cwd: string,
   projects: readonly WorkspaceProject[],
   mode: CodingPromptMode,
+  options?: { enableMcp?: boolean },
 ): Promise<DefaultResourceLoader> {
   const projectPaths = projects.map((p) => p.path);
   const projectsBlock = buildWorkspaceProjectsPromptBlock(projects);
+  const enableMcp = options?.enableMcp ?? true;
 
-  const extensionFactories: InlineExtension[] =
-    mode === "default" && !projectsBlock
-      ? []
-      : [
-          {
-            name: "server-coding-prompt",
-            factory: (pi) => {
-              pi.on("before_agent_start", (event) => {
-                let next =
-                  mode === "default"
-                    ? event.systemPrompt
-                    : transformCodingSystemPrompt(event.systemPrompt, mode);
-                if (projectsBlock) {
-                  next = `${next}\n\n${projectsBlock}`;
-                }
-                return { systemPrompt: next };
-              });
-            },
-          },
-        ];
+  const extensionFactories: InlineExtension[] = [];
+
+  if (enableMcp) {
+    extensionFactories.push(
+      { name: "tool-search", factory: createToolSearchExtension() },
+      { name: "mcp", factory: createMcpExtension() },
+    );
+  }
+
+  if (mode !== "default" || projectsBlock) {
+    extensionFactories.push({
+      name: "server-coding-prompt",
+      factory: (pi) => {
+        pi.on("before_agent_start", (event) => {
+          let next =
+            mode === "default"
+              ? event.systemPrompt
+              : transformCodingSystemPrompt(event.systemPrompt, mode);
+          if (projectsBlock) {
+            next = `${next}\n\n${projectsBlock}`;
+          }
+          return { systemPrompt: next };
+        });
+      },
+    });
+  }
 
   const manualOverride = manualSkillOverrides.get(getWorkspaceOverrideKey());
 
@@ -573,6 +606,7 @@ async function initSessionFromManager(
     resourceLoader,
     customTools: buildCustomTools(cwd, projectPaths),
   });
+  await session.bindExtensions({});
   await applyPreferredModel(session);
 
   if (!loggedInitOnce) {
@@ -1147,6 +1181,7 @@ export async function getRuntimeStatus(): Promise<{
       cwd,
       projects,
       promptMode,
+      { enableMcp: false },
     );
     const { session } = await createAgentSession({
       cwd,

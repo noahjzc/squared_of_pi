@@ -156,6 +156,29 @@ export interface UpdateSkillsRequest {
   resetToAuto?: boolean;
 }
 
+export type McpExposure = "direct" | "deferred" | "codemode";
+
+export interface McpServerSummary {
+  name: string;
+  transport: "http" | "stdio";
+  target: string;
+  enabled: boolean;
+  exposure: McpExposure;
+  description?: string;
+  scope: "user" | "project";
+  tools: string[];
+}
+
+export interface McpServersResponse {
+  configPath: string;
+  servers: McpServerSummary[];
+}
+
+export interface UpdateMcpServerRequest {
+  enabled?: boolean;
+  exposure?: "direct" | "deferred";
+}
+
 export interface SessionSummary {
   id: string;
   title: string;
