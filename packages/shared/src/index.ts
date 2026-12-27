@@ -162,6 +162,7 @@ export interface SessionSummary {
   createdAt: string;
   updatedAt: string;
   messageCount: number;
+  cwd?: string;
 }
 
 export interface SessionContextUsage {

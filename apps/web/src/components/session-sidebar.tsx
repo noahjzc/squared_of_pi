@@ -12,6 +12,13 @@ function formatShortTime(iso: string): string {
   });
 }
 
+function cwdBasename(cwd: string | undefined): string | null {
+  if (!cwd) return null;
+  const trimmed = cwd.replace(/\/+$/, "");
+  const parts = trimmed.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? null;
+}
+
 export interface SessionSidebarProps {
   sessions: SessionSummary[];
   activeSessionId: string | null;
@@ -72,8 +79,19 @@ export function SessionSidebar({
                       <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-70" />
                       <span className="truncate">{item.title}</span>
                     </span>
-                    <span className="mt-1 pl-5 text-[11px] text-zinc-500">
-                      {item.messageCount} 条消息 · {formatShortTime(item.updatedAt)}
+                    <span className="mt-1 flex items-center gap-1.5 pl-5 text-[11px] text-zinc-500">
+                      <span>
+                        {item.messageCount} 条消息 ·{" "}
+                        {formatShortTime(item.updatedAt)}
+                      </span>
+                      {cwdBasename(item.cwd) && (
+                        <span
+                          title={item.cwd}
+                          className="max-w-[84px] truncate rounded bg-zinc-800/80 px-1 py-0.5 font-mono text-[10px] text-zinc-400"
+                        >
+                          {cwdBasename(item.cwd)}
+                        </span>
+                      )}
                     </span>
                   </button>
 

@@ -175,6 +175,7 @@ export async function setWorkspaceProjects(
   activeWorkspaceProjects = deduped;
   activeWorkspaceCwd = nextCwd;
   resolvedModelName = null;
+  savePersistedWorkspaceState();
 
   console.log(
     `\x1b[36m[workspace]\x1b[0m switched cwd -> ${activeWorkspaceCwd} (projects=${activeWorkspaceProjects.map((p) => path.basename(p)).join(", ")})`,
@@ -185,6 +186,79 @@ export async function setWorkspaceProjects(
 export async function setWorkspaceCwd(nextCwd: string): Promise<string> {
   const res = await setWorkspaceProjects({ cwd: nextCwd });
   return res.cwd;
+}
+
+interface PersistedWorkspaceState {
+  projects?: string[];
+  activeProvider?: string;
+  activeModelId?: string;
+}
+
+const WORKSPACE_STATE_FILENAME = "workspace-state.json";
+
+function getWorkspaceStatePath(): string {
+  return path.join(getSessionDir(), WORKSPACE_STATE_FILENAME);
+}
+
+function savePersistedWorkspaceState(): void {
+  try {
+    const state: PersistedWorkspaceState = {
+      projects: activeWorkspaceProjects,
+      activeProvider,
+      activeModelId,
+    };
+    fs.writeFileSync(
+      getWorkspaceStatePath(),
+      `${JSON.stringify(state, null, 2)}\n`,
+      "utf8",
+    );
+  } catch {
+    // Ignore persistence failures so runtime operations never break
+  }
+}
+
+function loadPersistedWorkspaceState(): void {
+  // Skip restoring persisted state when PI_CWD is explicitly set via env
+  if (process.env.PI_CWD) return;
+  try {
+    const filePath = getWorkspaceStatePath();
+    if (!fs.existsSync(filePath)) return;
+    const raw = fs.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw) as PersistedWorkspaceState;
+
+    if (Array.isArray(parsed.projects) && parsed.projects.length > 0) {
+      const valid: string[] = [];
+      const seen = new Set<string>();
+      for (const p of parsed.projects) {
+        if (typeof p !== "string" || !p.trim()) continue;
+        const resolved = path.resolve(expandHomeDir(p.trim()));
+        if (
+          !seen.has(resolved) &&
+          fs.existsSync(resolved) &&
+          fs.statSync(resolved).isDirectory()
+        ) {
+          seen.add(resolved);
+          valid.push(resolved);
+        }
+      }
+      if (valid.length > 0) {
+        activeWorkspaceProjects = valid;
+        activeWorkspaceCwd = computeCommonAncestorDir(valid);
+      }
+    }
+
+    if (
+      typeof parsed.activeProvider === "string" &&
+      parsed.activeProvider.trim() &&
+      typeof parsed.activeModelId === "string" &&
+      parsed.activeModelId.trim()
+    ) {
+      activeProvider = parsed.activeProvider.trim();
+      activeModelId = parsed.activeModelId.trim();
+    }
+  } catch {
+    // Fall back cleanly to defaults if state file is missing or corrupt
+  }
 }
 
 export function getSessionDir(): string {
@@ -207,6 +281,8 @@ let loggedInitOnce = false;
 let activeProvider = process.env.PI_PROVIDER ?? "deepseek";
 let activeModelId = process.env.PI_MODEL ?? "deepseek-flash";
 let resolvedModelName: string | null = null;
+
+loadPersistedWorkspaceState();
 
 async function disposeCachedSessions(): Promise<void> {
   for (const [id, entry] of sessionCache.entries()) {
@@ -371,6 +447,7 @@ export async function switchModel(
   activeProvider = cleanProvider;
   activeModelId = cleanModelId;
   resolvedModelName = `${cleanProvider}/${cleanModelId}`;
+  savePersistedWorkspaceState();
 
   if (sessionId) {
     const targetSession = await getOrOpenSession(sessionId);
@@ -696,6 +773,7 @@ export function buildSessionSummary(session: AgentSession): SessionSummary {
     createdAt: cached?.createdAt ?? new Date().toISOString(),
     updatedAt: cached?.updatedAt ?? new Date().toISOString(),
     messageCount: userAndAssistantCount,
+    cwd: session.sessionManager.getCwd() || getWorkspaceCwd(),
   };
 }
 
@@ -723,17 +801,30 @@ export async function getOrOpenSession(
 
   const cwd = getWorkspaceCwd();
   const sessionDir = getSessionDir();
-  const filePath = SessionManager.findById(cwd, sessionId, sessionDir);
-  if (!filePath) return null;
+  let filePath = SessionManager.findById(cwd, sessionId, sessionDir);
+  let openCwd = cwd;
 
-  const manager = SessionManager.open(filePath, sessionDir, cwd);
+  if (!filePath) {
+    const all = await SessionManager.listAll(sessionDir);
+    const match = all.find((info) => info.id === sessionId);
+    if (!match) return null;
+    filePath = match.path;
+    if (
+      match.cwd &&
+      fs.existsSync(match.cwd) &&
+      fs.statSync(match.cwd).isDirectory()
+    ) {
+      openCwd = match.cwd;
+    }
+  }
+
+  const manager = SessionManager.open(filePath, sessionDir, openCwd);
   return initSessionFromManager(manager);
 }
 
 export async function listSessions(): Promise<SessionSummary[]> {
-  const cwd = getWorkspaceCwd();
   const sessionDir = getSessionDir();
-  const persisted = await SessionManager.list(cwd, sessionDir);
+  const persisted = await SessionManager.listAll(sessionDir);
 
   const byId = new Map<string, SessionSummary>();
   for (const info of persisted) {
@@ -743,6 +834,7 @@ export async function listSessions(): Promise<SessionSummary[]> {
       createdAt: info.created.toISOString(),
       updatedAt: info.modified.toISOString(),
       messageCount: info.messageCount,
+      ...(info.cwd ? { cwd: info.cwd } : {}),
     });
   }
 
@@ -1018,11 +1110,16 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
   }
 
   if (!filePath) {
+    const sessionDir = getSessionDir();
     filePath = SessionManager.findById(
       getWorkspaceCwd(),
       sessionId,
-      getSessionDir(),
+      sessionDir,
     );
+    if (!filePath) {
+      const all = await SessionManager.listAll(sessionDir);
+      filePath = all.find((info) => info.id === sessionId)?.path;
+    }
   }
 
   if (filePath && fs.existsSync(filePath)) {
