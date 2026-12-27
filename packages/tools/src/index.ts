@@ -12,9 +12,23 @@ export {
   extractSymbolsFromTree,
   type SymbolKind,
 } from "./ast/symbols.js";
-export { createRepoMapTool } from "./pi-tool.js";
+export { createRepoMapTool, createWowMapTool } from "./pi-tool.js";
 export {
   generateRepoMap,
   type RepoMapOptions,
   type RepoMapResult,
 } from "./repo-map.js";
+export {
+  generateWowMap,
+  type WowAggregateInfo,
+  type WowCommandHandler,
+  type WowContextInfo,
+  type WowMapFocus,
+  type WowMapOptions,
+  type WowMapResult,
+  type WowProcessorHandler,
+  type WowProcessorInfo,
+  type WowProcessorKind,
+  type WowRejection,
+  type WowSourcingHandler,
+} from "./wow-map.js";

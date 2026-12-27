@@ -139,6 +139,7 @@ function scanJvmBuildFiles(cwd: string, tags: Set<string>): void {
     "build.gradle",
     "settings.gradle.kts",
     "settings.gradle",
+    "gradle/libs.versions.toml",
     "pom.xml",
   ];
 

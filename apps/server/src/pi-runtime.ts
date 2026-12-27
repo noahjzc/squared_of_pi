@@ -23,9 +23,10 @@ import {
   type UpdateSkillsRequest,
   type WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
-import { createRepoMapTool } from "@squared-of-pi/tools";
+import { createRepoMapTool, createWowMapTool } from "@squared-of-pi/tools";
 import { logSessionInit } from "./logger.js";
 import {
+  detectWorkspaceStack,
   getBuiltinSkillsDir,
   matchWorkspaceSkills,
 } from "./skill-matcher.js";
@@ -217,6 +218,14 @@ async function createServerResourceLoader(
   return loader;
 }
 
+function buildCustomTools(cwd: string) {
+  const tools = [createRepoMapTool(cwd)];
+  if (detectWorkspaceStack(cwd).includes("wow")) {
+    tools.push(createWowMapTool(cwd));
+  }
+  return tools;
+}
+
 async function initSessionFromManager(
   sessionManager: SessionManager,
 ): Promise<AgentSession> {
@@ -227,7 +236,7 @@ async function initSessionFromManager(
     cwd,
     sessionManager,
     resourceLoader,
-    customTools: [createRepoMapTool(cwd)],
+    customTools: buildCustomTools(cwd),
   });
   await applyPreferredModel(session);
 
@@ -601,7 +610,7 @@ export async function getRuntimeStatus(): Promise<{
       cwd,
       sessionManager: SessionManager.inMemory(cwd),
       resourceLoader,
-      customTools: [createRepoMapTool(cwd)],
+      customTools: buildCustomTools(cwd),
     });
     await applyPreferredModel(session);
     if (!loggedInitOnce) {
