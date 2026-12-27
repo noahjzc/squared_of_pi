@@ -9,6 +9,7 @@ import {
   deleteSession,
   getSessionDetail,
   getSessionTree,
+  getWorkspaceCwd,
   getWorkspaceProjectPaths,
   listAvailableModels,
   listSessions,
@@ -164,10 +165,13 @@ describe("Live Model Switcher & Native Session Tree (/tree)", () => {
       assert.ok(ids.includes(sA.summary.id), "includes session from wsA");
       assert.ok(ids.includes(sB.summary.id), "includes session from wsB");
 
-      // Open wsA's session while current workspace is wsB
+      // Open wsA's session while current workspace is wsB — should auto-sync workspace back to wsA
+      assert.equal(getWorkspaceCwd(), wsB);
       const detailA = await getSessionDetail(sA.summary.id);
       assert.ok(detailA, "should open wsA session across workspaces");
       assert.equal(detailA.messages[0]?.content, "Hello from wsA");
+      assert.equal(getWorkspaceCwd(), wsA);
+      assert.deepEqual(getWorkspaceProjectPaths(), [wsA]);
 
       await deleteSession(sA.summary.id);
       await deleteSession(sB.summary.id);

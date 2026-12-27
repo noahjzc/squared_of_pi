@@ -112,24 +112,6 @@ export function App() {
     }
   }, []);
 
-  const handleSelectSession = useCallback(async (id: string) => {
-    setActiveSessionId(id);
-    setCompactNotice(null);
-    setIsLoadingSession(true);
-    try {
-      const detail = await fetchSessionDetail(id);
-      setMessages(detail.messages);
-      setContextUsage(detail.contextUsage);
-      setLatestCompaction(detail.latestCompaction);
-    } catch {
-      setMessages([]);
-      setContextUsage(null);
-      setLatestCompaction(null);
-    } finally {
-      setIsLoadingSession(false);
-    }
-  }, []);
-
   const loadHealth = useCallback(async () => {
     try {
       const res = await fetch("/api/health");
@@ -167,6 +149,33 @@ export function App() {
     }
   }, []);
 
+  const handleSelectSession = useCallback(
+    async (id: string) => {
+      setActiveSessionId(id);
+      setCompactNotice(null);
+      setIsLoadingSession(true);
+      try {
+        const detail = await fetchSessionDetail(id);
+        setMessages(detail.messages);
+        setContextUsage(detail.contextUsage);
+        setLatestCompaction(detail.latestCompaction);
+        await Promise.all([
+          loadHealth(),
+          loadWorkspaceSkills(),
+          loadMcpServers(),
+          loadGitDiff(),
+        ]);
+      } catch {
+        setMessages([]);
+        setContextUsage(null);
+        setLatestCompaction(null);
+      } finally {
+        setIsLoadingSession(false);
+      }
+    },
+    [loadHealth, loadWorkspaceSkills, loadMcpServers, loadGitDiff],
+  );
+
   useEffect(() => {
     void loadHealth();
     void loadWorkspaceSkills();
@@ -189,7 +198,7 @@ export function App() {
   ]);
 
   const handleSwitchWorkspace = async (projects: string[]) => {
-    await updateWorkspace({ projects });
+    const updated = await updateWorkspace({ projects });
     setActiveSessionId(null);
     setMessages([]);
     setContextUsage(null);
@@ -203,9 +212,9 @@ export function App() {
       loadGitDiff(),
     ]);
     const list = await refreshSessions();
-    const latest = list[0];
-    if (latest) {
-      await handleSelectSession(latest.id);
+    const matchingLatest = list.find((s) => s.cwd === updated.cwd);
+    if (matchingLatest) {
+      await handleSelectSession(matchingLatest.id);
     }
   };
 
