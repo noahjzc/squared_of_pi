@@ -1,5 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
+import { Agent, setGlobalDispatcher } from "undici";
+
+const CONNECT_TIMEOUT_MS = 30_000;
+
+/**
+ * Raises Node's global fetch TCP/TLS connect timeout from the 10s default to 30s
+ * (using default system networking with zero proxy configuration).
+ */
+setGlobalDispatcher(
+  new Agent({
+    connect: { timeout: CONNECT_TIMEOUT_MS },
+  }),
+);
 
 /**
  * Loads apps/server/.env and overrides inherited shell env vars for non-empty

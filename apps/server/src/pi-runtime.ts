@@ -11,6 +11,7 @@ import {
   type InlineExtension,
   SessionManager,
   type SessionTreeNode,
+  SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import {
   type ChatMessage,
@@ -707,6 +708,18 @@ function buildWorkspaceProjectsForPaths(
   });
 }
 
+function createServerSettingsManager(cwd: string): SettingsManager {
+  const settingsManager = SettingsManager.create(cwd, getAgentDir());
+  settingsManager.applyOverrides({
+    retry: {
+      enabled: true,
+      maxRetries: 5,
+      baseDelayMs: 2000,
+    },
+  });
+  return settingsManager;
+}
+
 async function initSessionFromManager(
   sessionManager: SessionManager,
   overrideProjectPaths?: readonly string[],
@@ -721,6 +734,7 @@ async function initSessionFromManager(
       : getWorkspaceCwd();
   const projects = buildWorkspaceProjectsForPaths(cwd, projectPaths);
   const promptMode = getPromptMode();
+  const settingsManager = createServerSettingsManager(cwd);
   const resourceLoader = await createServerResourceLoader(
     cwd,
     projects,
@@ -729,6 +743,7 @@ async function initSessionFromManager(
   const { session } = await createAgentSession({
     cwd,
     sessionManager,
+    settingsManager,
     resourceLoader,
     customTools: buildCustomTools(cwd, projectPaths),
   });

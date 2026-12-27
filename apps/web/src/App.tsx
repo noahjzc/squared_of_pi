@@ -58,7 +58,7 @@ import type {
   UpdateSkillsRequest,
   WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
-import { ArrowUp, Loader2, Minimize2, Square } from "lucide-react";
+import { ArrowUp, Loader2, Minimize2, Play, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 function formatCompactTokens(n: number | null): string {
@@ -336,8 +336,8 @@ export function App() {
     }
   };
 
-  const handleSubmit = async () => {
-    const prompt = input.trim();
+  const handleSubmit = async (overridePrompt?: string) => {
+    const prompt = (overridePrompt ?? input).trim();
     if (!prompt || isStreaming || isCompacting) return;
 
     setCompactNotice(null);
@@ -355,7 +355,9 @@ export function App() {
       tools: [],
     };
 
-    setInput("");
+    if (overridePrompt === undefined) {
+      setInput("");
+    }
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setIsStreaming(true);
 
@@ -639,8 +641,19 @@ export function App() {
                       )}
 
                       {msg.error && (
-                        <div className="rounded-lg border border-rose-900/80 bg-rose-950/50 px-3 py-2 text-xs text-rose-300">
-                          {msg.error}
+                        <div className="flex items-center justify-between gap-3 rounded-lg border border-rose-900/80 bg-rose-950/50 px-3 py-2 text-xs text-rose-300">
+                          <span className="min-w-0 break-words">
+                            {msg.error}
+                          </span>
+                          {!isStreaming && !isCompacting && (
+                            <Button
+                              onClick={() => void handleSubmit("继续")}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-700/70 bg-rose-900/60 px-2.5 py-1 text-[11px] font-medium text-rose-100 transition hover:bg-rose-800/70"
+                            >
+                              <Play className="h-3 w-3 fill-current" />
+                              继续
+                            </Button>
+                          )}
                         </div>
                       )}
                     </div>
