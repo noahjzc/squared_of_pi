@@ -3,6 +3,7 @@ import { serve } from "@hono/node-server";
 import type {
   ChatRequest,
   ChatStreamEvent,
+  ChatStreamPhase,
   CompactRequest,
   GitRevertRequest,
   HealthResponse,
@@ -268,20 +269,51 @@ app.post("/api/chat", async (c) => {
   return streamSSE(c, async (stream) => {
     let closed = false;
     let aborted = false;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+    const stopHeartbeat = () => {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    };
 
     const send = async (event: ChatStreamEvent) => {
       if (closed) return;
-      await stream.writeSSE({
-        event: event.type,
-        data: JSON.stringify(event),
+      try {
+        await stream.writeSSE({
+          event: event.type,
+          data: JSON.stringify(event),
+        });
+      } catch {
+        closed = true;
+        stopHeartbeat();
+      }
+    };
+
+    let lastPhase: ChatStreamPhase | null = null;
+    let lastDetail: string | undefined;
+    const emitPhase = (phase: ChatStreamPhase, detail?: string) => {
+      if (lastPhase === phase && lastDetail === detail) return;
+      lastPhase = phase;
+      lastDetail = detail;
+      void send({
+        type: "status",
+        phase,
+        ...(detail ? { detail } : {}),
       });
     };
 
     stream.onAbort(() => {
       closed = true;
       aborted = true;
+      stopHeartbeat();
       void session.abort();
     });
+
+    heartbeatTimer = setInterval(() => {
+      void send({ type: "ping" });
+    }, 15_000);
 
     await send({
       type: "session_ready",
@@ -292,18 +324,26 @@ app.post("/api/chat", async (c) => {
       logger.logEvent(event);
 
       if (event.type === "message_update") {
-        if (event.assistantMessageEvent.type === "thinking_delta") {
+        const ame = event.assistantMessageEvent;
+        if (ame.type === "thinking_start") {
+          emitPhase("thinking");
+        } else if (ame.type === "thinking_delta") {
+          emitPhase("thinking");
           void send({
             type: "thinking_delta",
-            delta: event.assistantMessageEvent.delta,
+            delta: ame.delta,
           });
-        } else if (event.assistantMessageEvent.type === "text_delta") {
+        } else if (ame.type === "text_start") {
+          emitPhase("responding");
+        } else if (ame.type === "text_delta") {
+          emitPhase("responding");
           void send({
             type: "text_delta",
-            delta: event.assistantMessageEvent.delta,
+            delta: ame.delta,
           });
         }
       } else if (event.type === "tool_execution_start") {
+        emitPhase("tool", event.toolName);
         void send({
           type: "tool_start",
           toolCallId: event.toolCallId,
@@ -319,6 +359,13 @@ app.post("/api/chat", async (c) => {
           result: formatToolResult(event.result),
           durationMs: event.durationMs,
         });
+      } else if (event.type === "compaction_start") {
+        emitPhase("compacting", event.reason);
+      } else if (event.type === "auto_retry_start") {
+        emitPhase(
+          "retrying",
+          `第 ${event.attempt}/${event.maxAttempts} 次重试...`,
+        );
       } else if (event.type === "message_end") {
         const msg = event.message as Record<string, unknown>;
         if (msg.role === "assistant" && msg.stopReason === "error") {
@@ -341,6 +388,8 @@ app.post("/api/chat", async (c) => {
       logger.logError(message);
       await send({ type: "error", message });
     } finally {
+      closed = true;
+      stopHeartbeat();
       unsubscribe();
     }
   });

@@ -243,8 +243,17 @@ export interface ChatRequest {
   prompt: string;
 }
 
+export type ChatStreamPhase =
+  | "thinking"
+  | "responding"
+  | "tool"
+  | "compacting"
+  | "retrying";
+
 export type ChatStreamEvent =
   | { type: "session_ready"; session: SessionSummary }
+  | { type: "status"; phase: ChatStreamPhase; detail?: string }
+  | { type: "ping" }
   | { type: "thinking_delta"; delta: string }
   | { type: "text_delta"; delta: string }
   | { type: "tool_start"; toolCallId: string; toolName: string; args?: string }

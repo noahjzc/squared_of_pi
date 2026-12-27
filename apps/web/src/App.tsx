@@ -47,6 +47,7 @@ import { streamChat } from "@/lib/sse";
 import { cn } from "@/lib/utils";
 import type {
   ChatMessage,
+  ChatStreamPhase,
   CompactionSummaryInfo,
   GitDiffResponse,
   GitRevertRequest,
@@ -65,6 +66,24 @@ function formatCompactTokens(n: number | null): string {
   if (n === null) return "—";
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(n);
+}
+
+function formatStreamPhase(
+  status: { phase: ChatStreamPhase; detail?: string } | null,
+): string {
+  if (!status) return "Agent 正在运行...";
+  switch (status.phase) {
+    case "thinking":
+      return "思考中...";
+    case "responding":
+      return "生成回复中...";
+    case "tool":
+      return status.detail ? `执行工具 ${status.detail}...` : "执行工具中...";
+    case "compacting":
+      return "正在自动压缩上下文...";
+    case "retrying":
+      return status.detail ? `网络重试中 (${status.detail})` : "网络重试中...";
+  }
 }
 
 export function App() {
@@ -89,6 +108,10 @@ export function App() {
 
   const [input, setInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
+  const [streamPhase, setStreamPhase] = useState<{
+    phase: ChatStreamPhase;
+    detail?: string;
+  } | null>(null);
   const [isLoadingSession, setIsLoadingSession] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -360,6 +383,7 @@ export function App() {
     }
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setIsStreaming(true);
+    setStreamPhase(null);
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -369,6 +393,15 @@ export function App() {
       await streamChat(
         { sessionId: activeSessionId ?? undefined, prompt },
         (event) => {
+          if (event.type === "ping") return;
+          if (event.type === "status") {
+            setStreamPhase({ phase: event.phase, detail: event.detail });
+            return;
+          }
+          if (event.type === "done") {
+            setStreamPhase(null);
+            return;
+          }
           if (event.type === "session_ready") {
             currentSessionId = event.session.id;
             setActiveSessionId(event.session.id);
@@ -421,6 +454,7 @@ export function App() {
                 };
               }
               if (event.type === "error") {
+                setStreamPhase(null);
                 return { ...msg, error: event.message };
               }
               return msg;
@@ -441,6 +475,7 @@ export function App() {
     } finally {
       abortRef.current = null;
       setIsStreaming(false);
+      setStreamPhase(null);
       await Promise.all([refreshSessions(), loadGitDiff()]);
       if (currentSessionId) {
         await syncSessionMetadata(currentSessionId);
@@ -600,7 +635,8 @@ export function App() {
                   isStreaming &&
                   idx === messages.length - 1 &&
                   msg.role === "assistant";
-                const isThinkingNow = isLastStreaming && !msg.content;
+                const isThinkingNow =
+                  isLastStreaming && streamPhase?.phase === "thinking";
 
                 return (
                   <Message
@@ -679,7 +715,7 @@ export function App() {
                   {isCompacting
                     ? "正在压缩上下文..."
                     : isStreaming
-                      ? "Agent 正在运行..."
+                      ? formatStreamPhase(streamPhase)
                       : "Enter 发送 · Shift+Enter 换行"}
                 </span>
                 {isStreaming ? (
