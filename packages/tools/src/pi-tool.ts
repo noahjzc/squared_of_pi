@@ -63,22 +63,39 @@ const WowMapParams = Type.Object({
   path: Type.Optional(
     Type.String({
       description:
-        "Optional relative subdirectory within the workspace (default: '.').",
+        "Optional relative subdirectory or service path within the workspace (default: '.').",
     }),
   ),
   focus: Type.Optional(
     Type.Union(
-      [Type.Literal("all"), Type.Literal("aggregates"), Type.Literal("sagas")],
+      [
+        Type.Literal("all"),
+        Type.Literal("aggregates"),
+        Type.Literal("sagas"),
+        Type.Literal("server"),
+      ],
       {
         description:
-          "Filter output to 'all', 'aggregates', or 'sagas' (default: 'all').",
+          "Filter output to 'all', 'aggregates', 'sagas', or 'server' (REST controllers, @CoApi/@HttpExchange clients, CommandTransformers, @Scheduled jobs; default: 'all').",
       },
     ),
   ),
   aggregate: Type.Optional(
     Type.String({
       description:
-        "Optional case-insensitive aggregate name filter; shows matching aggregate(s) and related sagas/processors.",
+        "Optional case-insensitive aggregate name filter; shows matching aggregate(s) and ALL related cross-service sagas/processors.",
+    }),
+  ),
+  event: Type.Optional(
+    Type.String({
+      description:
+        "Optional case-insensitive event name filter; traces all producers, state sourcing, and cross-service @Saga/@Projection/@Reactor consumers.",
+    }),
+  ),
+  command: Type.Optional(
+    Type.String({
+      description:
+        "Optional case-insensitive command name filter; traces all @Saga dispatchers and @AggregateRoot handlers.",
     }),
   ),
   maxChars: Type.Optional(
@@ -95,11 +112,13 @@ export function createWowMapTool(cwd: string) {
     name: "wow_map",
     label: "Wow Domain Map",
     description:
-      "Extract a Wow V10 DDD/ES domain architecture map from Kotlin sources: @BoundedContext, @AggregateRoot (commands -> events, state sourcing, @ErrorCode rejections), and @Saga/@Projection/@Reactor (@OnEvent/@OnCommitted/@OnRejected/@OnSchedule -> dispatched commands) with exact file:L<line> anchors.",
+      "Extract a Wow V10 DDD/ES domain architecture map or trace cross-service event/command/aggregate flows from Kotlin sources with exact file:L<line> anchors.",
     promptSnippet:
-      "Map Wow V10 Kotlin domain architecture (@BoundedContext, @AggregateRoot commands/events/state/rejections, @Saga/@Projection/@Reactor flows) with file:L<line> anchors",
+      "Map Wow V10 Kotlin domain & server architecture (aggregates, sagas, REST controllers, @CoApi clients, CommandTransformers) or trace cross-service event/command/aggregate flows with file:L<line> anchors",
     promptGuidelines: [
-      "In Wow V10 Kotlin services, call wow_map first to map aggregates, command->event flows, and sagas before reading individual Kotlin files",
+      "When exploring ANY Wow V10 service (including downstream services like Finance, wms, work-order), call wow_map(path=\"<service>\"), wow_map(path=\"<service>\", focus=\"server\"), or wow_map(path=\"<service>\", aggregate=\"<name>\") instead of falling back to bash grep @OnCommand or sed",
+      "To trace cross-service business flows, call wow_map(aggregate=\"<AggregateName>\"), wow_map(event=\"<EventName>\"), or wow_map(command=\"<CommandName>\") to see all producers and downstream @Saga consumers in one shot",
+      "Always prefer read(path, offset, limit) over bash sed -n once line numbers are known",
     ],
     executionMode: "parallel",
     parameters: WowMapParams,
@@ -108,6 +127,8 @@ export function createWowMapTool(cwd: string) {
         path: params.path,
         focus: params.focus,
         aggregate: params.aggregate,
+        event: params.event,
+        command: params.command,
         maxChars: params.maxChars,
       });
 
@@ -118,6 +139,7 @@ export function createWowMapTool(cwd: string) {
           filesScanned: result.filesScanned,
           aggregatesCount: result.aggregates.length,
           processorsCount: result.processors.length,
+          serverComponentsCount: result.serverComponents.length,
           truncated: result.truncated,
         },
       };

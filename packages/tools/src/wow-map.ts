@@ -4,15 +4,19 @@ import ignore, { type Ignore } from "ignore";
 import type Parser from "web-tree-sitter";
 import { withParsedFile } from "./ast/parser.js";
 
-export type WowMapFocus = "all" | "aggregates" | "sagas";
+export type WowMapFocus = "all" | "aggregates" | "sagas" | "server";
 
 export interface WowMapOptions {
   /** Subdirectory relative to `cwd` (default: "."). */
   path?: string;
-  /** Which sections to show: "all" | "aggregates" | "sagas" (default: "all"). */
+  /** Which sections to show: "all" | "aggregates" | "sagas" | "server" (default: "all"). */
   focus?: WowMapFocus;
-  /** Case-insensitive aggregate name filter (shows matching aggregates + related sagas/processors). */
+  /** Case-insensitive aggregate name filter; shows matching aggregate(s) and all related cross-service sagas/processors. */
   aggregate?: string;
+  /** Case-insensitive event name filter; traces producers, state sourcing, and cross-service consumers. */
+  event?: string;
+  /** Case-insensitive command name filter; traces saga dispatchers and aggregate command handlers. */
+  command?: string;
   /** Maximum output character budget (default: 16000). */
   maxChars?: number;
 }
@@ -72,12 +76,34 @@ export interface WowProcessorInfo {
   handlers: WowProcessorHandler[];
 }
 
+export type WowServerComponentKind =
+  | "RestController"
+  | "HttpClient"
+  | "CommandTransformer"
+  | "Scheduler";
+
+export interface WowServerEndpoint {
+  label: string;
+  methodName: string;
+  line: number;
+}
+
+export interface WowServerComponent {
+  name: string;
+  kind: WowServerComponentKind;
+  basePath?: string;
+  file: string;
+  line: number;
+  entries: WowServerEndpoint[];
+}
+
 export interface WowMapResult {
   root: string;
   filesScanned: number;
   contexts: WowContextInfo[];
   aggregates: WowAggregateInfo[];
   processors: WowProcessorInfo[];
+  serverComponents: WowServerComponent[];
   truncated: boolean;
   text: string;
 }
@@ -102,10 +128,12 @@ const ALWAYS_IGNORED_DIRS = new Set([
   ".pi-sessions",
   ".cache",
   "jobs",
+  "full-migration",
+  "full-migration-repo",
 ]);
 
 const WOW_MARKER_RE =
-  /@(?:BoundedContext|AggregateRoot|Saga|Projection|Reactor|OnCommand|OnSourcing|OnEvent|OnCommitted|OnRejected|OnSchedule|ErrorCode)\b|\bfun\s+(?:onCommand|onSourcing)\b/;
+  /@(?:BoundedContext|AggregateRoot|Saga|Projection|Reactor|OnCommand|OnSourcing|OnEvent|OnCommitted|OnRejected|OnSchedule|ErrorCode|RestController|CoApi|HttpExchange|Scheduled)\b|\bfun\s+(?:onCommand|onSourcing)\b|\bCommandTransformer\b/;
 
 interface KotlinAnnotation {
   name: string;
@@ -195,7 +223,12 @@ function collectMainKotlinFiles(
       const relFromCwd = toPosix(path.relative(resolvedCwd, fullPath));
 
       if (entry.isDirectory()) {
-        if (ALWAYS_IGNORED_DIRS.has(entry.name)) continue;
+        if (
+          ALWAYS_IGNORED_DIRS.has(entry.name) ||
+          entry.name.startsWith("full-migration")
+        ) {
+          continue;
+        }
         if (relFromCwd.includes("/src/test") || relFromCwd.startsWith("src/test")) {
           continue;
         }
@@ -596,6 +629,127 @@ function extractProcessorHandlers(
   return handlers;
 }
 
+function extractFirstStringArg(args: string): string | undefined {
+  const m = /"([^"]*)"/.exec(args);
+  return m ? m[1] : undefined;
+}
+
+const HTTP_MAPPING_VERBS: Record<string, string> = {
+  GetMapping: "GET",
+  PostMapping: "POST",
+  PutMapping: "PUT",
+  DeleteMapping: "DELETE",
+  PatchMapping: "PATCH",
+  RequestMapping: "REQUEST",
+  GetExchange: "GET",
+  PostExchange: "POST",
+  PutExchange: "PUT",
+  DeleteExchange: "DELETE",
+  PatchExchange: "PATCH",
+  HttpExchange: "HTTP",
+};
+
+function hasSuperType(
+  classNode: Parser.SyntaxNode,
+  superTypeName: string,
+): boolean {
+  const re = new RegExp(`\\b${superTypeName}\\b`);
+  for (const child of classNode.namedChildren) {
+    if (
+      child.type === "delegation_specifier" ||
+      child.type === "delegation_specifiers"
+    ) {
+      if (re.test(child.text)) return true;
+    }
+  }
+  return false;
+}
+
+function extractHttpEndpoints(
+  bodyNode: Parser.SyntaxNode | null,
+): WowServerEndpoint[] {
+  if (!bodyNode) return [];
+  const endpoints: WowServerEndpoint[] = [];
+
+  for (const member of bodyNode.namedChildren) {
+    if (member.type !== "function_declaration") continue;
+    const anns = getAnnotations(member);
+    const nameNode = firstNamedChildOfType(member, ["simple_identifier"]);
+    const methodName = nameNode?.text ?? "endpoint";
+
+    for (const ann of anns) {
+      const verb = HTTP_MAPPING_VERBS[ann.name];
+      if (!verb) continue;
+      const route =
+        extractNamedStringArg(ann.args, "value") ??
+        extractNamedStringArg(ann.args, "path") ??
+        extractNamedStringArg(ann.args, "url") ??
+        extractFirstStringArg(ann.args) ??
+        "";
+      endpoints.push({
+        label: route ? `${verb} ${route}` : verb,
+        methodName,
+        line: member.startPosition.row + 1,
+      });
+      break;
+    }
+  }
+
+  return endpoints;
+}
+
+function extractScheduledEntries(
+  bodyNode: Parser.SyntaxNode | null,
+): WowServerEndpoint[] {
+  if (!bodyNode) return [];
+  const entries: WowServerEndpoint[] = [];
+
+  for (const member of bodyNode.namedChildren) {
+    if (member.type !== "function_declaration") continue;
+    const anns = getAnnotations(member);
+    const sched = findAnnotation(anns, "Scheduled");
+    if (!sched) continue;
+    const nameNode = firstNamedChildOfType(member, ["simple_identifier"]);
+    const methodName = nameNode?.text ?? "scheduled";
+    const cron =
+      extractNamedStringArg(sched.args, "cron") ??
+      extractNamedStringArg(sched.args, "fixedDelay") ??
+      extractNamedStringArg(sched.args, "fixedRate");
+    entries.push({
+      label: cron ? `@Scheduled(${cron})` : "@Scheduled",
+      methodName,
+      line: member.startPosition.row + 1,
+    });
+  }
+
+  return entries;
+}
+
+function extractCommandTransformerBeans(
+  bodyNode: Parser.SyntaxNode | null,
+  source: string,
+): WowServerEndpoint[] {
+  if (!bodyNode) return [];
+  const entries: WowServerEndpoint[] = [];
+
+  for (const member of bodyNode.namedChildren) {
+    if (member.type !== "function_declaration") continue;
+    const ret = extractFunctionReturnType(member, source);
+    if (!ret || !/\bCommandTransformer\b/.test(ret)) continue;
+    const anns = getAnnotations(member);
+    if (!findAnnotation(anns, "Bean")) continue;
+    const nameNode = firstNamedChildOfType(member, ["simple_identifier"]);
+    const methodName = nameNode?.text ?? "transformer";
+    entries.push({
+      label: "CommandTransformer",
+      methodName,
+      line: member.startPosition.row + 1,
+    });
+  }
+
+  return entries;
+}
+
 function analyzeKotlinTree(
   tree: Parser.Tree,
   source: string,
@@ -604,6 +758,7 @@ function analyzeKotlinTree(
   aggregates: WowAggregateInfo[],
   statesByName: Map<string, { file: string; sourcing: WowSourcingHandler[] }>,
   processors: WowProcessorInfo[],
+  serverComponents: WowServerComponent[],
 ): void {
   const root = tree.rootNode;
 
@@ -703,6 +858,71 @@ function analyzeKotlinTree(
       continue;
     }
 
+    // Server-layer components
+    if (findAnnotation(anns, "RestController")) {
+      const reqMap = findAnnotation(anns, "RequestMapping");
+      const basePath = reqMap
+        ? (extractNamedStringArg(reqMap.args, "value") ??
+          extractNamedStringArg(reqMap.args, "path") ??
+          extractFirstStringArg(reqMap.args))
+        : undefined;
+      serverComponents.push({
+        name: className,
+        kind: "RestController",
+        ...(basePath ? { basePath } : {}),
+        file: relFile,
+        line,
+        entries: extractHttpEndpoints(body),
+      });
+      continue;
+    }
+
+    const coApiAnn = findAnnotation(anns, "CoApi");
+    const httpExAnn = findAnnotation(anns, "HttpExchange");
+    if (coApiAnn || httpExAnn) {
+      const basePath =
+        (coApiAnn &&
+          (extractNamedStringArg(coApiAnn.args, "baseUrl") ??
+            extractNamedStringArg(coApiAnn.args, "serviceId") ??
+            extractFirstStringArg(coApiAnn.args))) ||
+        (httpExAnn &&
+          (extractNamedStringArg(httpExAnn.args, "url") ??
+            extractFirstStringArg(httpExAnn.args))) ||
+        undefined;
+      serverComponents.push({
+        name: className,
+        kind: "HttpClient",
+        ...(basePath ? { basePath } : {}),
+        file: relFile,
+        line,
+        entries: extractHttpEndpoints(body),
+      });
+      continue;
+    }
+
+    const isDirectTransformer = hasSuperType(child, "CommandTransformer");
+    const transformerBeans = extractCommandTransformerBeans(body, source);
+    if (isDirectTransformer || transformerBeans.length > 0) {
+      serverComponents.push({
+        name: className,
+        kind: "CommandTransformer",
+        file: relFile,
+        line,
+        entries: transformerBeans,
+      });
+    }
+
+    const scheduledEntries = extractScheduledEntries(body);
+    if (scheduledEntries.length > 0) {
+      serverComponents.push({
+        name: className,
+        kind: "Scheduler",
+        file: relFile,
+        line,
+        entries: scheduledEntries,
+      });
+    }
+
     // State class (non-AggregateRoot class containing @OnSourcing / onSourcing)
     const sourcing = extractSourcingFromBody(body);
     if (sourcing.length > 0) {
@@ -761,6 +981,183 @@ function formatProcessorBlock(proc: WowProcessorInfo): string {
   return lines.join("\n");
 }
 
+function formatServerComponentBlock(comp: WowServerComponent): string {
+  const lines: string[] = [];
+  const baseHint = comp.basePath ? ` (${comp.basePath})` : "";
+  lines.push(`### [${comp.kind}] ${comp.name}${baseHint} [${comp.file}:L${comp.line}]`);
+  if (comp.entries.length > 0) {
+    for (const e of comp.entries) {
+      lines.push(`  - ${e.label} -> ${e.methodName} (L${e.line})`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function topServiceSegment(relFile: string): string {
+  return relFile.split("/")[0] ?? "";
+}
+
+const SINGLE_SERVICE_MODULES = new Set([
+  "domain",
+  "server",
+  "api",
+  "src",
+  "client",
+]);
+
+function filterContextsForMatchedFiles(
+  contexts: readonly WowContextInfo[],
+  matchedFiles: readonly string[],
+): WowContextInfo[] {
+  if (contexts.length === 0) return [];
+  const matchedTopDirs = new Set(matchedFiles.map(topServiceSegment));
+  return contexts.filter((ctx) => {
+    const seg = topServiceSegment(ctx.file);
+    return SINGLE_SERVICE_MODULES.has(seg) || matchedTopDirs.has(seg);
+  });
+}
+
+function formatEventTrace(
+  eventFilter: string,
+  aggregates: readonly WowAggregateInfo[],
+  processors: readonly WowProcessorInfo[],
+): {
+  blocks: string[];
+  matchedAggs: WowAggregateInfo[];
+  matchedProcs: WowProcessorInfo[];
+} {
+  const matches = (name: string) => name.toLowerCase().includes(eventFilter);
+  const producerLines: string[] = [];
+  const sourcingLines: string[] = [];
+  const consumerLines: string[] = [];
+  const matchedAggSet = new Set<WowAggregateInfo>();
+  const matchedProcSet = new Set<WowProcessorInfo>();
+
+  for (const agg of aggregates) {
+    for (const cmd of agg.commands) {
+      const hitEvents = cmd.producedEvents.filter(matches);
+      if (hitEvents.length > 0) {
+        matchedAggSet.add(agg);
+        producerLines.push(
+          `- [${agg.name}] ${cmd.commandType} -> ${cmd.producedEvents.join(" | ")} [${agg.file}:L${cmd.line}]`,
+        );
+      }
+    }
+    for (const src of agg.sourcing) {
+      if (matches(src.eventType)) {
+        matchedAggSet.add(agg);
+        const targetFile = agg.stateFile ?? agg.file;
+        const label = agg.stateClass ?? agg.name;
+        sourcingLines.push(
+          `- [${label}] ${src.eventType} [${targetFile}:L${src.line}]`,
+        );
+      }
+    }
+  }
+
+  for (const proc of processors) {
+    for (const h of proc.handlers) {
+      if (matches(h.inputType)) {
+        matchedProcSet.add(proc);
+        const stateHint = h.inputStateType ? `[${h.inputStateType}] ` : "";
+        const cmds =
+          h.dispatchedCommands.length > 0
+            ? ` -> [${h.dispatchedCommands.join(", ")}]`
+            : "";
+        consumerLines.push(
+          `- [${proc.kind}] ${proc.name}: ${h.trigger} ${stateHint}${h.inputType}${cmds} [${proc.file}:L${h.line}]`,
+        );
+      }
+    }
+  }
+
+  const blocks: string[] = [];
+  if (producerLines.length > 0) {
+    blocks.push(`## Producers (${producerLines.length})\n${producerLines.join("\n")}`);
+  }
+  if (sourcingLines.length > 0) {
+    blocks.push(
+      `## State Sourcing (${sourcingLines.length})\n${sourcingLines.join("\n")}`,
+    );
+  }
+  if (consumerLines.length > 0) {
+    blocks.push(
+      `## Consumers — Cross-Service Sagas & Processors (${consumerLines.length})\n${consumerLines.join("\n")}`,
+    );
+  }
+  if (blocks.length === 0) {
+    blocks.push(`(no producers, state sourcing, or consumers matched event "${eventFilter}")`);
+  }
+
+  return {
+    blocks,
+    matchedAggs: Array.from(matchedAggSet),
+    matchedProcs: Array.from(matchedProcSet),
+  };
+}
+
+function formatCommandTrace(
+  commandFilter: string,
+  aggregates: readonly WowAggregateInfo[],
+  processors: readonly WowProcessorInfo[],
+): {
+  blocks: string[];
+  matchedAggs: WowAggregateInfo[];
+  matchedProcs: WowProcessorInfo[];
+} {
+  const matches = (name: string) => name.toLowerCase().includes(commandFilter);
+  const dispatcherLines: string[] = [];
+  const handlerLines: string[] = [];
+  const matchedAggSet = new Set<WowAggregateInfo>();
+  const matchedProcSet = new Set<WowProcessorInfo>();
+
+  for (const proc of processors) {
+    for (const h of proc.handlers) {
+      if (h.dispatchedCommands.some(matches)) {
+        matchedProcSet.add(proc);
+        const stateHint = h.inputStateType ? `[${h.inputStateType}] ` : "";
+        dispatcherLines.push(
+          `- [${proc.kind}] ${proc.name}: ${h.trigger} ${stateHint}${h.inputType} -> [${h.dispatchedCommands.join(", ")}] [${proc.file}:L${h.line}]`,
+        );
+      }
+    }
+  }
+
+  for (const agg of aggregates) {
+    for (const cmd of agg.commands) {
+      if (matches(cmd.commandType)) {
+        matchedAggSet.add(agg);
+        const evStr =
+          cmd.producedEvents.length > 0 ? cmd.producedEvents.join(" | ") : "?";
+        handlerLines.push(
+          `- [${agg.name}] ${cmd.commandType} -> ${evStr} [${agg.file}:L${cmd.line}]`,
+        );
+      }
+    }
+  }
+
+  const blocks: string[] = [];
+  if (dispatcherLines.length > 0) {
+    blocks.push(
+      `## Dispatchers — Sagas & Processors (${dispatcherLines.length})\n${dispatcherLines.join("\n")}`,
+    );
+  }
+  if (handlerLines.length > 0) {
+    blocks.push(
+      `## Handlers — AggregateRoots (${handlerLines.length})\n${handlerLines.join("\n")}`,
+    );
+  }
+  if (blocks.length === 0) {
+    blocks.push(`(no dispatchers or handlers matched command "${commandFilter}")`);
+  }
+
+  return {
+    blocks,
+    matchedAggs: Array.from(matchedAggSet),
+    matchedProcs: Array.from(matchedProcSet),
+  };
+}
+
 export async function generateWowMap(
   cwd: string,
   options: WowMapOptions = {},
@@ -771,6 +1168,8 @@ export async function generateWowMap(
   );
   const focus: WowMapFocus = options.focus ?? "all";
   const aggregateFilter = options.aggregate?.trim().toLowerCase() || undefined;
+  const eventFilter = options.event?.trim().toLowerCase() || undefined;
+  const commandFilter = options.command?.trim().toLowerCase() || undefined;
   const maxChars = Math.max(1_000, options.maxChars ?? DEFAULT_MAX_CHARS);
 
   const ig = loadGitignore(resolvedCwd);
@@ -783,6 +1182,7 @@ export async function generateWowMap(
     { file: string; sourcing: WowSourcingHandler[] }
   >();
   const processors: WowProcessorInfo[] = [];
+  const serverComponents: WowServerComponent[] = [];
 
   for (const filePath of ktFiles) {
     let source: string;
@@ -792,6 +1192,16 @@ export async function generateWowMap(
       continue;
     }
     if (!WOW_MARKER_RE.test(source)) continue;
+
+    // Fast substring pre-filter when tracing a specific event or command without aggregate filter
+    if (!aggregateFilter) {
+      if (eventFilter && !commandFilter && !source.toLowerCase().includes(eventFilter)) {
+        continue;
+      }
+      if (commandFilter && !eventFilter && !source.toLowerCase().includes(commandFilter)) {
+        continue;
+      }
+    }
 
     const relFile = toPosix(path.relative(resolvedCwd, filePath));
     try {
@@ -804,6 +1214,7 @@ export async function generateWowMap(
           aggregates,
           statesByName,
           processors,
+          serverComponents,
         );
       });
     } catch {
@@ -826,9 +1237,79 @@ export async function generateWowMap(
 
   aggregates.sort((a, b) => a.name.localeCompare(b.name));
   processors.sort((a, b) => a.name.localeCompare(b.name));
+  serverComponents.sort((a, b) =>
+    a.kind !== b.kind
+      ? a.kind.localeCompare(b.kind)
+      : a.name.localeCompare(b.name),
+  );
+
+  // Dedicated event / command cross-service trace modes
+  if (eventFilter || commandFilter) {
+    const out: string[] = [];
+    const modeLabel = eventFilter
+      ? `event="${options.event?.trim()}"`
+      : `command="${options.command?.trim()}"`;
+    out.push(`# Wow V10 Trace (${modeLabel}): ${displayRoot}`);
+
+    const trace = eventFilter
+      ? formatEventTrace(eventFilter, aggregates, processors)
+      : formatCommandTrace(commandFilter!, aggregates, processors);
+
+    const matchedFiles = [
+      ...trace.matchedAggs.map((a) => a.file),
+      ...trace.matchedProcs.map((p) => p.file),
+    ];
+    const relevantContexts = filterContextsForMatchedFiles(
+      contexts,
+      matchedFiles,
+    );
+    for (const ctx of relevantContexts) {
+      const desc = ctx.description ? ` — ${ctx.description}` : "";
+      out.push(
+        `Context: ${ctx.name} (${ctx.className})${desc} [${ctx.file}:L${ctx.line}]`,
+      );
+    }
+    out.push(`Scanned ${ktFiles.length} main .kt files`);
+
+    let charLen = out.join("\n").length;
+    let truncated = false;
+    const budget = maxChars - 120;
+
+    for (const block of trace.blocks) {
+      if (charLen + block.length + 2 > budget) {
+        const remaining = Math.max(200, budget - charLen - 2);
+        out.push("");
+        out.push(block.slice(0, remaining));
+        truncated = true;
+        break;
+      }
+      out.push("");
+      out.push(block);
+      charLen += block.length + 2;
+    }
+
+    if (truncated) {
+      out.push("");
+      out.push(
+        `... [truncated at ${maxChars} chars; narrow with path="<service>" or a more specific name]`,
+      );
+    }
+
+    return {
+      root: displayRoot,
+      filesScanned: ktFiles.length,
+      contexts: relevantContexts,
+      aggregates: trace.matchedAggs,
+      processors: trace.matchedProcs,
+      serverComponents: [],
+      truncated,
+      text: out.join("\n"),
+    };
+  }
 
   let filteredAggs = aggregates;
   let filteredProcs = processors;
+  let filteredServer = serverComponents;
 
   if (aggregateFilter) {
     filteredAggs = aggregates.filter(
@@ -865,12 +1346,35 @@ export async function generateWowMap(
       }
       return false;
     });
+
+    filteredServer = serverComponents.filter(
+      (c) =>
+        c.name.toLowerCase().includes(aggregateFilter) ||
+        (c.basePath?.toLowerCase().includes(aggregateFilter) ?? false) ||
+        c.entries.some((e) => e.methodName.toLowerCase().includes(aggregateFilter)),
+    );
   }
+
+  const isFilteredMode = Boolean(aggregateFilter) || focus === "server";
+  const matchedFilesForContexts = [
+    ...(focus === "all" || focus === "aggregates"
+      ? filteredAggs.map((a) => a.file)
+      : []),
+    ...(focus === "all" || focus === "sagas"
+      ? filteredProcs.map((p) => p.file)
+      : []),
+    ...(focus === "all" || focus === "server"
+      ? filteredServer.map((s) => s.file)
+      : []),
+  ];
+  const visibleContexts = isFilteredMode
+    ? filterContextsForMatchedFiles(contexts, matchedFilesForContexts)
+    : contexts;
 
   const out: string[] = [];
   out.push(`# Wow V10 Domain Map: ${displayRoot}`);
-  if (contexts.length > 0) {
-    for (const ctx of contexts) {
+  if (visibleContexts.length > 0) {
+    for (const ctx of visibleContexts) {
       const desc = ctx.description ? ` — ${ctx.description}` : "";
       out.push(
         `Context: ${ctx.name} (${ctx.className})${desc} [${ctx.file}:L${ctx.line}]`,
@@ -878,7 +1382,7 @@ export async function generateWowMap(
     }
   }
   out.push(
-    `Summary: ${aggregates.length} aggregates, ${processors.length} sagas/processors (scanned ${ktFiles.length} main .kt files)`,
+    `Summary: ${aggregates.length} aggregates, ${processors.length} sagas/processors, ${serverComponents.length} server components (scanned ${ktFiles.length} main .kt files)`,
   );
 
   let charLen = out.join("\n").length;
@@ -917,24 +1421,43 @@ export async function generateWowMap(
     }
   }
 
-  if (aggregates.length === 0 && processors.length === 0 && contexts.length === 0) {
+  if (!truncated && (focus === "all" || focus === "server")) {
+    if (filteredServer.length > 0) {
+      appendBlock(
+        `## Server Layer (${filteredServer.length}/${serverComponents.length})`,
+      );
+      for (const comp of filteredServer) {
+        if (!appendBlock(formatServerComponentBlock(comp))) break;
+      }
+    }
+  }
+
+  if (
+    aggregates.length === 0 &&
+    processors.length === 0 &&
+    serverComponents.length === 0 &&
+    contexts.length === 0
+  ) {
     out.push("");
-    out.push("(no Wow V10 @AggregateRoot / @Saga / @Projection / @Reactor found)");
+    out.push(
+      "(no Wow V10 @AggregateRoot / @Saga / @Projection / @Reactor / Server components found)",
+    );
   }
 
   if (truncated) {
     out.push("");
     out.push(
-      `... [truncated at ${maxChars} chars; narrow with aggregate="<name>", focus="aggregates"|"sagas", or path="..."]`,
+      `... [truncated at ${maxChars} chars; narrow with aggregate="<name>", focus="aggregates"|"sagas"|"server", or path="..."]`,
     );
   }
 
   return {
     root: displayRoot,
     filesScanned: ktFiles.length,
-    contexts,
+    contexts: visibleContexts,
     aggregates: filteredAggs,
     processors: filteredProcs,
+    serverComponents: filteredServer,
     truncated,
     text: out.join("\n"),
   };

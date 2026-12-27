@@ -30,5 +30,8 @@ export {
   type WowProcessorInfo,
   type WowProcessorKind,
   type WowRejection,
+  type WowServerComponent,
+  type WowServerComponentKind,
+  type WowServerEndpoint,
   type WowSourcingHandler,
 } from "./wow-map.js";
