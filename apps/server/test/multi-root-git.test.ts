@@ -64,6 +64,79 @@ describe("computeCommonAncestorDir & workspace prompt block", () => {
     assert.match(multi, /<workspace_projects>/);
     assert.match(multi, /Finance \(path: "Finance", stack: kotlin, wow\)/);
     assert.match(multi, /Procurement \(path: "Procurement", stack: kotlin, wow\)/);
+    assert.doesNotMatch(multi, /\[rules:/);
+  });
+
+  it("indexes subproject AGENTS.md / AGENTS.override.md / CLAUDE.md files with precedence", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "multi-root-rules-"));
+    const svcWithAgents = path.join(tmpRoot, "svc-agents");
+    const svcPlain = path.join(tmpRoot, "svc-plain");
+    const svcOverride = path.join(tmpRoot, "svc-override");
+    const svcClaude = path.join(tmpRoot, "svc-claude");
+    fs.mkdirSync(svcWithAgents, { recursive: true });
+    fs.mkdirSync(svcPlain, { recursive: true });
+    fs.mkdirSync(svcOverride, { recursive: true });
+    fs.mkdirSync(svcClaude, { recursive: true });
+
+    try {
+      fs.writeFileSync(path.join(svcWithAgents, "AGENTS.md"), "# Agents\n");
+      fs.writeFileSync(path.join(svcOverride, "AGENTS.md"), "# Base\n");
+      fs.writeFileSync(
+        path.join(svcOverride, "AGENTS.override.md"),
+        "# Override\n",
+      );
+      fs.writeFileSync(path.join(svcClaude, "CLAUDE.md"), "# Claude\n");
+
+      const block = buildWorkspaceProjectsPromptBlock([
+        {
+          path: svcWithAgents,
+          name: "svc-agents",
+          relativePath: "svc-agents",
+          stack: ["kotlin", "wow"],
+        },
+        {
+          path: svcPlain,
+          name: "svc-plain",
+          relativePath: "svc-plain",
+          stack: ["typescript"],
+        },
+        {
+          path: svcOverride,
+          name: "svc-override",
+          relativePath: "svc-override",
+          stack: ["kotlin"],
+        },
+        {
+          path: svcClaude,
+          name: "svc-claude",
+          relativePath: ".",
+          stack: ["python"],
+        },
+      ]);
+
+      assert.match(
+        block,
+        /- svc-agents \(path: "svc-agents", stack: kotlin, wow\) \[rules: svc-agents\/AGENTS\.md\]/,
+      );
+      assert.match(
+        block,
+        /- svc-plain \(path: "svc-plain", stack: typescript\)\n/,
+      );
+      assert.match(
+        block,
+        /- svc-override \(path: "svc-override", stack: kotlin\) \[rules: svc-override\/AGENTS\.override\.md\]/,
+      );
+      assert.match(
+        block,
+        /- svc-claude \(path: "\.", stack: python\) \[rules: CLAUDE\.md\]/,
+      );
+      assert.match(
+        block,
+        /Before modifying or deeply analyzing a project that lists a \[rules: \.\.\.\] file, read that file first with `read` to follow project-specific conventions\./,
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });
 

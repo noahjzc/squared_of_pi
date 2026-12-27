@@ -112,20 +112,62 @@ function getWorkspaceOverrideKey(): string {
   return activeWorkspaceProjects.join("|");
 }
 
+const PROJECT_CONTEXT_CANDIDATES = [
+  "AGENTS.override.md",
+  "AGENTS.md",
+  "AGENTS.MD",
+  "CLAUDE.md",
+  "CLAUDE.MD",
+] as const;
+
+export function findProjectContextFile(projectPath: string): string | null {
+  for (const filename of PROJECT_CONTEXT_CANDIDATES) {
+    const fullPath = path.join(projectPath, filename);
+    try {
+      if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+        return filename;
+      }
+    } catch {
+      // Ignore permission or broken symlink errors
+    }
+  }
+  return null;
+}
+
 export function buildWorkspaceProjectsPromptBlock(
   projects: readonly WorkspaceProject[],
 ): string {
   if (projects.length <= 1) return "";
+  let hasRules = false;
   const lines = projects.map((p) => {
     const stackStr = p.stack.length > 0 ? p.stack.join(", ") : "unknown";
-    return `- ${p.name} (path: "${p.relativePath}", stack: ${stackStr})`;
+    const contextFile = findProjectContextFile(p.path);
+    let rulesSuffix = "";
+    if (contextFile) {
+      hasRules = true;
+      const normalizedRel = p.relativePath
+        .replaceAll("\\", "/")
+        .replace(/\/+$/, "");
+      const rulesPath =
+        !normalizedRel || normalizedRel === "."
+          ? contextFile
+          : `${normalizedRel}/${contextFile}`;
+      rulesSuffix = ` [rules: ${rulesPath}]`;
+    }
+    return `- ${p.name} (path: "${p.relativePath}", stack: ${stackStr})${rulesSuffix}`;
   });
-  return [
+  const blockLines = [
     "<workspace_projects>",
     'Active workspace projects (focus ONLY on these selected projects; call repo_map(path="<rel>") / wow_map(path="<rel>") per project instead of scanning "." blindly):',
     ...lines,
-    "</workspace_projects>",
-  ].join("\n");
+  ];
+  if (hasRules) {
+    blockLines.push(
+      "Before modifying or deeply analyzing a project that lists a [rules: ...] file, read that file first with `read` to follow project-specific conventions.",
+    );
+  }
+  blockLines.push("</workspace_projects>");
+  return blockLines.join("\n");
 }
 
 function validateDirectoryPath(rawPath: string): string {
