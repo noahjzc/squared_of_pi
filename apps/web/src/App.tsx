@@ -1,6 +1,13 @@
 import { Button } from "@base-ui/react/button";
 import { CompactionBanner } from "@/components/compaction-banner";
 import {
+  type DisplaySettings,
+  DisplaySettingsControl,
+  getChatContainerMaxWidth,
+  loadDisplaySettings,
+  saveDisplaySettings,
+} from "@/components/display-settings";
+import {
   ChatContainerContent,
   ChatContainerRoot,
   ChatContainerScrollAnchor,
@@ -12,7 +19,7 @@ import {
   PromptInputTextarea,
 } from "@/components/prompt-kit/prompt-input";
 import { Reasoning } from "@/components/prompt-kit/reasoning";
-import { ToolCard } from "@/components/prompt-kit/tool-card";
+import { ToolActivityGroup } from "@/components/prompt-kit/tool-group";
 import { GitDiffDrawer } from "@/components/git-diff-drawer";
 import { ModelPicker } from "@/components/model-picker";
 import { SessionSidebar } from "@/components/session-sidebar";
@@ -56,6 +63,9 @@ function formatCompactTokens(n: number | null): string {
 }
 
 export function App() {
+  const [displaySettings, setDisplaySettings] = useState<DisplaySettings>(() =>
+    loadDisplaySettings(),
+  );
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [workspaceSkills, setWorkspaceSkills] =
     useState<WorkspaceSkillsResponse | null>(null);
@@ -392,7 +402,13 @@ export function App() {
     }
   };
 
+  const handleDisplaySettingsChange = (next: DisplaySettings) => {
+    setDisplaySettings(next);
+    saveDisplaySettings(next);
+  };
+
   const usagePercent = contextUsage?.percent ?? 0;
+  const chatMaxWidth = getChatContainerMaxWidth(displaySettings.chatWidth);
 
   return (
     <div className="flex h-screen bg-zinc-950 text-zinc-100">
@@ -482,6 +498,10 @@ export function App() {
               </div>
             )}
 
+            <DisplaySettingsControl
+              settings={displaySettings}
+              onChange={handleDisplaySettingsChange}
+            />
             <ModelPicker
               activeModel={health?.model ?? null}
               connected={Boolean(health)}
@@ -498,7 +518,13 @@ export function App() {
         )}
 
         <ChatContainerRoot className="flex-1">
-          <ChatContainerContent className="mx-auto max-w-3xl gap-4 px-4 py-6">
+          <ChatContainerContent
+            className="mx-auto w-full gap-4 px-4 py-6"
+            style={{
+              maxWidth: chatMaxWidth,
+              fontSize: `${displaySettings.fontSize}px`,
+            }}
+          >
             {latestCompaction && (
               <CompactionBanner compaction={latestCompaction} />
             )}
@@ -534,8 +560,8 @@ export function App() {
                     <div
                       className={
                         msg.role === "user"
-                          ? "max-w-[80%]"
-                          : "w-full max-w-[90%] space-y-2"
+                          ? "max-w-[85%]"
+                          : "w-full space-y-2"
                       }
                     >
                       {msg.thinking && (
@@ -546,11 +572,7 @@ export function App() {
                       )}
 
                       {msg.tools && msg.tools.length > 0 && (
-                        <div className="space-y-1.5">
-                          {msg.tools.map((tool) => (
-                            <ToolCard key={tool.toolCallId} tool={tool} />
-                          ))}
-                        </div>
+                        <ToolActivityGroup tools={msg.tools} />
                       )}
 
                       {(msg.content || msg.role === "user") && (
@@ -581,7 +603,7 @@ export function App() {
         </ChatContainerRoot>
 
         <footer className="shrink-0 border-t border-zinc-800/80 px-4 py-3">
-          <div className="mx-auto max-w-3xl">
+          <div className="mx-auto w-full" style={{ maxWidth: chatMaxWidth }}>
             <PromptInput
               value={input}
               onValueChange={setInput}
