@@ -10,6 +10,7 @@
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.12.0",
     "@squared-of-pi/shared": "workspace:*",
+    "@squared-of-pi/tools": "workspace:*",
     "tsx": "^4.19.0"
   },
   "devDependencies": {

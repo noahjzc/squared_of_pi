@@ -119,6 +119,11 @@ export function logSessionInit(
     systemPrompt = rawSystemPrompt;
   }
   const tools = session.agent.state.tools ?? [];
+  const activeSkills = session.resourceLoader.getSkills().skills;
+  const skillsLabel =
+    activeSkills.length > 0
+      ? `${activeSkills.length} active (${activeSkills.map((s) => c.cyan(s.name)).join(", ")})`
+      : "0 active";
 
   console.log(
     `\n${c.cyan("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")}\n` +
@@ -127,6 +132,7 @@ export function logSessionInit(
       `  ${c.gray("prompt:")} ${c.magenta(promptMode)}\n` +
       `  ${c.gray("cwd:   ")} ${cwd}\n` +
       `  ${c.gray("tools: ")} ${tools.length} active (${tools.map((t) => c.yellow(t.name)).join(", ")})\n` +
+      `  ${c.gray("skills:")} ${skillsLabel}\n` +
       `  ${c.gray("systemPrompt:")} ${systemPrompt.length} chars\n` +
       `${c.cyan("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")}`,
   );

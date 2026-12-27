@@ -5,6 +5,7 @@ import type {
   ChatStreamEvent,
   CompactRequest,
   HealthResponse,
+  UpdateSkillsRequest,
   UpdateWorkspaceRequest,
 } from "@squared-of-pi/shared";
 import { Hono } from "hono";
@@ -21,9 +22,11 @@ import {
   getRuntimeStatus,
   getSessionDetail,
   getWorkspaceCwd,
+  getWorkspaceSkills,
   listSessions,
   setWorkspaceCwd,
   touchSession,
+  updateWorkspaceSkills,
 } from "./pi-runtime.js";
 
 const app = new Hono();
@@ -54,6 +57,23 @@ app.put("/api/workspace", async (c) => {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to switch workspace";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.get("/api/skills", async (c) => {
+  const data = await getWorkspaceSkills();
+  return c.json(data);
+});
+
+app.put("/api/skills", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as UpdateSkillsRequest;
+  try {
+    const data = await updateWorkspaceSkills(body);
+    return c.json(data);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to update skills";
     return c.json({ error: message }, 400);
   }
 });

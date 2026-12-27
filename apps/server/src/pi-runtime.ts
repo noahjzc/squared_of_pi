@@ -20,8 +20,15 @@ import {
   type SessionDetail,
   type SessionSummary,
   transformCodingSystemPrompt,
+  type UpdateSkillsRequest,
+  type WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
+import { createRepoMapTool } from "@squared-of-pi/tools";
 import { logSessionInit } from "./logger.js";
+import {
+  getBuiltinSkillsDir,
+  matchWorkspaceSkills,
+} from "./skill-matcher.js";
 
 const DEFAULT_TITLE = "新对话";
 
@@ -91,8 +98,55 @@ interface CachedSession {
 }
 
 const sessionCache = new Map<string, CachedSession>();
+const manualSkillOverrides = new Map<string, Set<string>>();
 let loggedInitOnce = false;
 let resolvedModelName: string | null = null;
+
+async function disposeCachedSessions(): Promise<void> {
+  for (const [id, entry] of sessionCache.entries()) {
+    await entry.session.abort();
+    entry.session.dispose();
+    sessionCache.delete(id);
+  }
+  loggedInitOnce = false;
+}
+
+async function discoverSkillsForCwd(cwd: string) {
+  const loader = new DefaultResourceLoader({
+    cwd,
+    agentDir: getAgentDir(),
+    additionalSkillPaths: [getBuiltinSkillsDir()],
+    noExtensions: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+  });
+  await loader.reload();
+  return loader.getSkills().skills;
+}
+
+export async function getWorkspaceSkills(): Promise<WorkspaceSkillsResponse> {
+  const cwd = getWorkspaceCwd();
+  const discovered = await discoverSkillsForCwd(cwd);
+  return matchWorkspaceSkills(cwd, discovered, manualSkillOverrides.get(cwd));
+}
+
+export async function updateWorkspaceSkills(
+  req: UpdateSkillsRequest,
+): Promise<WorkspaceSkillsResponse> {
+  const cwd = getWorkspaceCwd();
+  if (req.resetToAuto) {
+    manualSkillOverrides.delete(cwd);
+  } else if (Array.isArray(req.enabledNames)) {
+    manualSkillOverrides.set(
+      cwd,
+      new Set(req.enabledNames.map((n) => n.trim()).filter(Boolean)),
+    );
+  }
+
+  await disposeCachedSessions();
+  return getWorkspaceSkills();
+}
 
 async function applyPreferredModel(session: AgentSession): Promise<void> {
   const provider = process.env.PI_PROVIDER ?? "deepseek";
@@ -141,10 +195,22 @@ async function createServerResourceLoader(
           },
         ];
 
+  const manualOverride = manualSkillOverrides.get(cwd);
+
   const loader = new DefaultResourceLoader({
     cwd,
     agentDir: getAgentDir(),
-    noSkills: mode === "coding-lean",
+    additionalSkillPaths: [getBuiltinSkillsDir()],
+    skillsOverride: ({ skills, diagnostics }) => {
+      const matched = matchWorkspaceSkills(cwd, skills, manualOverride);
+      const enabledSet = new Set(
+        matched.skills.filter((s) => s.enabled).map((s) => s.name),
+      );
+      return {
+        skills: skills.filter((s) => enabledSet.has(s.name)),
+        diagnostics,
+      };
+    },
     extensionFactories,
   });
   await loader.reload();
@@ -161,6 +227,7 @@ async function initSessionFromManager(
     cwd,
     sessionManager,
     resourceLoader,
+    customTools: [createRepoMapTool(cwd)],
   });
   await applyPreferredModel(session);
 
@@ -534,6 +601,7 @@ export async function getRuntimeStatus(): Promise<{
       cwd,
       sessionManager: SessionManager.inMemory(cwd),
       resourceLoader,
+      customTools: [createRepoMapTool(cwd)],
     });
     await applyPreferredModel(session);
     if (!loggedInitOnce) {

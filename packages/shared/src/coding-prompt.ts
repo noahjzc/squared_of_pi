@@ -28,7 +28,8 @@ export type CodingPromptMode = "default" | "coding-preamble" | "coding-lean";
  * Transforms Pi's assembled system prompt while keeping native `<tools>`, `<rules>`,
  * `<model>`, and `<cwd>` sections intact.
  * - `coding-preamble`: replaces only the default preamble sentence with `CODING_PREAMBLE`.
- * - `coding-lean`: replaces the preamble and strips `<docs>...</docs>` (pair with `noSkills: true`).
+ * - `coding-lean`: replaces the preamble and strips `<docs>...</docs>` ONLY (skill filtering
+ *   is controlled cleanly by `DefaultResourceLoader`'s `skillsOverride` / `noSkills`).
  */
 export function transformCodingSystemPrompt(
   systemPrompt: string,

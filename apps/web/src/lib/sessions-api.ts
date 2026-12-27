@@ -2,7 +2,9 @@ import type {
   CompactResponse,
   SessionDetail,
   SessionSummary,
+  UpdateSkillsRequest,
   WorkspaceResponse,
+  WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
 
 export async function fetchSessions(): Promise<SessionSummary[]> {
@@ -60,6 +62,29 @@ export async function updateWorkspaceCwd(
     body: JSON.stringify({ cwd }),
   });
   const data = (await res.json()) as WorkspaceResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function fetchWorkspaceSkills(): Promise<WorkspaceSkillsResponse> {
+  const res = await fetch("/api/skills");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as WorkspaceSkillsResponse;
+}
+
+export async function updateWorkspaceSkills(
+  req: UpdateSkillsRequest,
+): Promise<WorkspaceSkillsResponse> {
+  const res = await fetch("/api/skills", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  const data = (await res.json()) as WorkspaceSkillsResponse & {
+    error?: string;
+  };
   if (!res.ok) {
     throw new Error(data.error ?? `HTTP ${res.status}`);
   }

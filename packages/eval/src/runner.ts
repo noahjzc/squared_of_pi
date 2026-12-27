@@ -14,6 +14,7 @@ import {
   type CodingPromptMode,
   transformCodingSystemPrompt,
 } from "@squared-of-pi/shared";
+import { createRepoMapTool } from "@squared-of-pi/tools";
 import {
   cleanupSandbox,
   DEFAULT_SUITE,
@@ -75,6 +76,7 @@ export interface EvalReport {
   name: string;
   suite?: string;
   promptMode?: CodingPromptMode;
+  withRepoMap?: boolean;
   systemPromptChars?: number;
   timestamp: string;
   model: string;
@@ -90,6 +92,7 @@ interface CliArgs {
   name: string;
   suite: string;
   promptMode: CodingPromptMode;
+  withRepoMap: boolean;
   tasks: string[];
 }
 
@@ -105,6 +108,7 @@ function parseArgs(argv: string[]): CliArgs {
   let name: string | undefined;
   let suiteArg: string | undefined;
   let promptModeArg: string | undefined;
+  let withRepoMap = false;
   let tasksArg: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
@@ -121,6 +125,8 @@ function parseArgs(argv: string[]): CliArgs {
       promptModeArg = argv[++i];
     } else if (arg?.startsWith("--prompt-mode=")) {
       promptModeArg = arg.slice("--prompt-mode=".length);
+    } else if (arg === "--with-repo-map") {
+      withRepoMap = true;
     } else if (arg === "--tasks") {
       tasksArg = argv[++i];
     } else if (arg?.startsWith("--tasks=")) {
@@ -176,6 +182,7 @@ function parseArgs(argv: string[]): CliArgs {
     name: trimmedName,
     suite: tasksArg ? "custom" : chosenSuite,
     promptMode: chosenPromptMode,
+    withRepoMap,
     tasks,
   };
 }
@@ -185,7 +192,7 @@ function printUsage(): void {
     .map(([k, v]) => `  ${k} (${v.length}): ${v.join(",")}`)
     .join("\n");
   console.log(
-    "Usage: tsx src/runner.ts --name <runName> [--suite v0|hard] [--prompt-mode default|coding-preamble|coding-lean] [--tasks slug1,slug2]\n" +
+    "Usage: tsx src/runner.ts --name <runName> [--suite v0|hard] [--prompt-mode default|coding-preamble|coding-lean] [--with-repo-map] [--tasks slug1,slug2]\n" +
       `Default suite: ${DEFAULT_SUITE} | Default prompt-mode: default\n` +
       `Suites:\n${suiteLines}`,
   );
@@ -327,6 +334,7 @@ async function runSingleTask(
   index: number,
   total: number,
   promptMode: CodingPromptMode,
+  withRepoMap: boolean,
 ): Promise<{ result: TaskResult; model: string; systemPromptChars: number }> {
   console.log(`\n[${index + 1}/${total}] Starting task: ${slug}`);
   const sandbox = await prepareSandbox(slug);
@@ -363,6 +371,7 @@ async function runSingleTask(
       cwd: sandbox.dir,
       sessionManager: SessionManager.inMemory(sandbox.dir),
       resourceLoader,
+      ...(withRepoMap ? { customTools: [createRepoMapTool(sandbox.dir)] } : {}),
     });
 
     const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
@@ -520,9 +529,11 @@ function printSummaryTable(report: EvalReport, outputPath: string): void {
 }
 
 async function main(): Promise<void> {
-  const { name, suite, promptMode, tasks } = parseArgs(process.argv.slice(2));
+  const { name, suite, promptMode, withRepoMap, tasks } = parseArgs(
+    process.argv.slice(2),
+  );
   console.log(
-    `Running eval "${name}" (suite=${suite}, promptMode=${promptMode}) on ${tasks.length} task(s): ${tasks.join(", ")}`,
+    `Running eval "${name}" (suite=${suite}, promptMode=${promptMode}, withRepoMap=${withRepoMap}) on ${tasks.length} task(s): ${tasks.join(", ")}`,
   );
 
   const results: TaskResult[] = [];
@@ -531,7 +542,7 @@ async function main(): Promise<void> {
 
   for (let i = 0; i < tasks.length; i++) {
     const slug = tasks[i]!;
-    const out = await runSingleTask(slug, i, tasks.length, promptMode);
+    const out = await runSingleTask(slug, i, tasks.length, promptMode, withRepoMap);
     results.push(out.result);
     model = out.model;
     if (out.systemPromptChars > 0) {
@@ -543,6 +554,7 @@ async function main(): Promise<void> {
     name,
     suite,
     promptMode,
+    withRepoMap,
     systemPromptChars,
     timestamp: new Date().toISOString(),
     model,

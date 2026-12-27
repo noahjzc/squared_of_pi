@@ -14,6 +14,7 @@ import {
 import { Reasoning } from "@/components/prompt-kit/reasoning";
 import { ToolCard } from "@/components/prompt-kit/tool-card";
 import { SessionSidebar } from "@/components/session-sidebar";
+import { SkillsPicker } from "@/components/skills-picker";
 import { WorkspacePicker } from "@/components/workspace-picker";
 import {
   compactSessionById,
@@ -21,7 +22,9 @@ import {
   deleteSessionById,
   fetchSessionDetail,
   fetchSessions,
+  fetchWorkspaceSkills,
   updateWorkspaceCwd,
+  updateWorkspaceSkills,
 } from "@/lib/sessions-api";
 import { streamChat } from "@/lib/sse";
 import { cn } from "@/lib/utils";
@@ -31,6 +34,8 @@ import type {
   HealthResponse,
   SessionContextUsage,
   SessionSummary,
+  UpdateSkillsRequest,
+  WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
 import { ArrowUp, Loader2, Minimize2, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -43,6 +48,8 @@ function formatCompactTokens(n: number | null): string {
 
 export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [workspaceSkills, setWorkspaceSkills] =
+    useState<WorkspaceSkillsResponse | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -107,8 +114,18 @@ export function App() {
     }
   }, []);
 
+  const loadWorkspaceSkills = useCallback(async () => {
+    try {
+      const data = await fetchWorkspaceSkills();
+      setWorkspaceSkills(data);
+    } catch {
+      setWorkspaceSkills(null);
+    }
+  }, []);
+
   useEffect(() => {
     void loadHealth();
+    void loadWorkspaceSkills();
 
     void refreshSessions().then((list) => {
       const latest = list[0];
@@ -116,7 +133,7 @@ export function App() {
         void handleSelectSession(latest.id);
       }
     });
-  }, [loadHealth, refreshSessions, handleSelectSession]);
+  }, [loadHealth, loadWorkspaceSkills, refreshSessions, handleSelectSession]);
 
   const handleSwitchWorkspace = async (nextCwd: string) => {
     await updateWorkspaceCwd(nextCwd);
@@ -126,12 +143,17 @@ export function App() {
     setLatestCompaction(null);
     setCompactNotice(null);
 
-    await loadHealth();
+    await Promise.all([loadHealth(), loadWorkspaceSkills()]);
     const list = await refreshSessions();
     const latest = list[0];
     if (latest) {
       await handleSelectSession(latest.id);
     }
+  };
+
+  const handleUpdateSkills = async (req: UpdateSkillsRequest) => {
+    const updated = await updateWorkspaceSkills(req);
+    setWorkspaceSkills(updated);
   };
 
   const handleCreateSession = async () => {
@@ -335,6 +357,11 @@ export function App() {
                 onChange={handleSwitchWorkspace}
               />
             )}
+            <SkillsPicker
+              data={workspaceSkills}
+              disabled={isStreaming || isCompacting}
+              onUpdate={handleUpdateSkills}
+            />
             {activeSessionId && (
               <span className="hidden font-mono text-[11px] text-zinc-500 sm:inline">
                 session: {activeSessionId.slice(0, 8)}

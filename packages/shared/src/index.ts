@@ -23,6 +23,26 @@ export interface UpdateWorkspaceRequest {
   cwd: string;
 }
 
+export interface SkillSummary {
+  name: string;
+  description: string;
+  enabled: boolean;
+  autoMatched: boolean;
+  matchReason?: string;
+  source: "discovered" | "builtin";
+}
+
+export interface WorkspaceSkillsResponse {
+  cwd: string;
+  detectedStack: string[];
+  skills: SkillSummary[];
+}
+
+export interface UpdateSkillsRequest {
+  enabledNames?: string[];
+  resetToAuto?: boolean;
+}
+
 export interface SessionSummary {
   id: string;
   title: string;
