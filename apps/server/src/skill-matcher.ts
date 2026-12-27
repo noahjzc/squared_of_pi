@@ -206,29 +206,48 @@ export function detectWorkspaceStack(cwd: string): string[] {
   return Array.from(tags).sort();
 }
 
+export function detectMultiProjectStack(projectPaths: readonly string[]): string[] {
+  const tags = new Set<string>();
+  for (const projectPath of projectPaths) {
+    for (const tag of detectWorkspaceStack(projectPath)) {
+      tags.add(tag);
+    }
+  }
+  return Array.from(tags).sort();
+}
+
 function isPathInside(parentDir: string, candidatePath: string): boolean {
   const rel = path.relative(path.resolve(parentDir), path.resolve(candidatePath));
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
 function isProjectLocalSkill(
-  cwd: string,
+  projectPaths: readonly string[],
   skill: DiscoveredSkillInput,
 ): boolean {
   if (skill.source === "project") return true;
-  return (
-    isPathInside(path.join(cwd, ".pi", "skills"), skill.filePath) ||
-    isPathInside(path.join(cwd, ".agents", "skills"), skill.filePath)
-  );
+  for (const p of projectPaths) {
+    if (
+      isPathInside(path.join(p, ".pi", "skills"), skill.filePath) ||
+      isPathInside(path.join(p, ".agents", "skills"), skill.filePath)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function matchWorkspaceSkills(
-  cwd: string,
+  cwdOrProjects: string | readonly string[],
   discoveredSkills: readonly DiscoveredSkillInput[],
   manualOverride?: ReadonlySet<string>,
   builtinSkillsDir = getBuiltinSkillsDir(),
+  displayCwd?: string,
 ): WorkspaceSkillsResponse {
-  const detectedStack = detectWorkspaceStack(cwd);
+  const projectPaths =
+    typeof cwdOrProjects === "string" ? [cwdOrProjects] : [...cwdOrProjects];
+  const cwd = displayCwd ?? projectPaths[0] ?? "";
+  const detectedStack = detectMultiProjectStack(projectPaths);
 
   const skillToMatchedTags = new Map<string, string[]>();
   for (const tag of detectedStack) {
@@ -243,7 +262,7 @@ export function matchWorkspaceSkills(
 
   const summaries: SkillSummary[] = discoveredSkills.map((skill) => {
     const isBuiltin = isPathInside(builtinSkillsDir, skill.filePath);
-    const projectLocal = !isBuiltin && isProjectLocalSkill(cwd, skill);
+    const projectLocal = !isBuiltin && isProjectLocalSkill(projectPaths, skill);
     const matchedTags = skillToMatchedTags.get(skill.name) ?? [];
 
     let autoMatched = false;

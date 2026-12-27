@@ -13,17 +13,24 @@ import {
 } from "@/components/prompt-kit/prompt-input";
 import { Reasoning } from "@/components/prompt-kit/reasoning";
 import { ToolCard } from "@/components/prompt-kit/tool-card";
+import { GitDiffDrawer } from "@/components/git-diff-drawer";
+import { ModelPicker } from "@/components/model-picker";
 import { SessionSidebar } from "@/components/session-sidebar";
+import { SessionTreeDrawer } from "@/components/session-tree-drawer";
 import { SkillsPicker } from "@/components/skills-picker";
 import { WorkspacePicker } from "@/components/workspace-picker";
 import {
   compactSessionById,
   createSession,
   deleteSessionById,
+  fetchGitDiff,
   fetchSessionDetail,
   fetchSessions,
   fetchWorkspaceSkills,
-  updateWorkspaceCwd,
+  navigateSessionTreeById,
+  revertGitFile,
+  updateModel,
+  updateWorkspace,
   updateWorkspaceSkills,
 } from "@/lib/sessions-api";
 import { streamChat } from "@/lib/sse";
@@ -31,6 +38,8 @@ import { cn } from "@/lib/utils";
 import type {
   ChatMessage,
   CompactionSummaryInfo,
+  GitDiffResponse,
+  GitRevertRequest,
   HealthResponse,
   SessionContextUsage,
   SessionSummary,
@@ -50,6 +59,7 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [workspaceSkills, setWorkspaceSkills] =
     useState<WorkspaceSkillsResponse | null>(null);
+  const [gitDiff, setGitDiff] = useState<GitDiffResponse | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -123,9 +133,19 @@ export function App() {
     }
   }, []);
 
+  const loadGitDiff = useCallback(async () => {
+    try {
+      const data = await fetchGitDiff();
+      setGitDiff(data);
+    } catch {
+      setGitDiff(null);
+    }
+  }, []);
+
   useEffect(() => {
     void loadHealth();
     void loadWorkspaceSkills();
+    void loadGitDiff();
 
     void refreshSessions().then((list) => {
       const latest = list[0];
@@ -133,22 +153,63 @@ export function App() {
         void handleSelectSession(latest.id);
       }
     });
-  }, [loadHealth, loadWorkspaceSkills, refreshSessions, handleSelectSession]);
+  }, [
+    loadHealth,
+    loadWorkspaceSkills,
+    loadGitDiff,
+    refreshSessions,
+    handleSelectSession,
+  ]);
 
-  const handleSwitchWorkspace = async (nextCwd: string) => {
-    await updateWorkspaceCwd(nextCwd);
+  const handleSwitchWorkspace = async (projects: string[]) => {
+    await updateWorkspace({ projects });
     setActiveSessionId(null);
     setMessages([]);
     setContextUsage(null);
     setLatestCompaction(null);
     setCompactNotice(null);
 
-    await Promise.all([loadHealth(), loadWorkspaceSkills()]);
+    await Promise.all([loadHealth(), loadWorkspaceSkills(), loadGitDiff()]);
     const list = await refreshSessions();
     const latest = list[0];
     if (latest) {
       await handleSelectSession(latest.id);
     }
+  };
+
+  const handleRevertGitFile = async (req: GitRevertRequest) => {
+    const updated = await revertGitFile(req);
+    setGitDiff(updated);
+  };
+
+  const handleSelectModel = async (provider: string, modelId: string) => {
+    await updateModel({
+      provider,
+      modelId,
+      sessionId: activeSessionId ?? undefined,
+    });
+    await loadHealth();
+    if (activeSessionId) {
+      await syncSessionMetadata(activeSessionId);
+    }
+  };
+
+  const handleNavigateTree = async (targetId: string, summarize: boolean) => {
+    if (!activeSessionId) {
+      throw new Error("No active session");
+    }
+    const res = await navigateSessionTreeById(activeSessionId, {
+      targetId,
+      summarize,
+    });
+    setMessages(res.detail.messages);
+    setContextUsage(res.detail.contextUsage);
+    setLatestCompaction(res.detail.latestCompaction);
+    if (res.editorText) {
+      setInput(res.editorText);
+    }
+    await refreshSessions();
+    return res;
   };
 
   const handleUpdateSkills = async (req: UpdateSkillsRequest) => {
@@ -324,7 +385,7 @@ export function App() {
     } finally {
       abortRef.current = null;
       setIsStreaming(false);
-      await refreshSessions();
+      await Promise.all([refreshSessions(), loadGitDiff()]);
       if (currentSessionId) {
         await syncSessionMetadata(currentSessionId);
       }
@@ -347,12 +408,10 @@ export function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 px-4">
           <div className="flex items-center gap-2">
-            <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] text-zinc-400">
-              Step 2.3
-            </span>
             {health?.cwd && (
               <WorkspacePicker
                 cwd={health.cwd}
+                projects={health.projects ?? []}
                 disabled={isStreaming || isCompacting}
                 onChange={handleSwitchWorkspace}
               />
@@ -362,10 +421,18 @@ export function App() {
               disabled={isStreaming || isCompacting}
               onUpdate={handleUpdateSkills}
             />
+            <GitDiffDrawer
+              data={gitDiff}
+              disabled={isStreaming || isCompacting}
+              onRefresh={loadGitDiff}
+              onRevert={handleRevertGitFile}
+            />
             {activeSessionId && (
-              <span className="hidden font-mono text-[11px] text-zinc-500 sm:inline">
-                session: {activeSessionId.slice(0, 8)}
-              </span>
+              <SessionTreeDrawer
+                sessionId={activeSessionId}
+                disabled={isStreaming || isCompacting}
+                onNavigate={handleNavigateTree}
+              />
             )}
           </div>
 
@@ -415,19 +482,12 @@ export function App() {
               </div>
             )}
 
-            <div className="text-zinc-400">
-              {health ? (
-                health.model ? (
-                  <span className="font-mono text-emerald-400">
-                    {health.model}
-                  </span>
-                ) : (
-                  <span className="text-amber-400">未检测到模型/API Key</span>
-                )
-              ) : (
-                <span className="text-rose-400">后端未连接</span>
-              )}
-            </div>
+            <ModelPicker
+              activeModel={health?.model ?? null}
+              connected={Boolean(health)}
+              disabled={isStreaming || isCompacting}
+              onSelect={handleSelectModel}
+            />
           </div>
         </header>
 

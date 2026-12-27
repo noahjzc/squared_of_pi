@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import {
   type AgentSession,
@@ -9,6 +8,7 @@ import {
   getLatestCompactionEntry,
   type InlineExtension,
   SessionManager,
+  type SessionTreeNode,
 } from "@earendil-works/pi-coding-agent";
 import {
   type ChatMessage,
@@ -16,16 +16,27 @@ import {
   type CodingPromptMode,
   type CompactionSummaryInfo,
   type CompactResponse,
+  type ModelOption,
+  type ModelsResponse,
+  type NavigateTreeResponse,
   type SessionContextUsage,
   type SessionDetail,
   type SessionSummary,
+  type SessionTreeNodeItem,
+  type SessionTreeNodeKind,
+  type SessionTreeResponse,
   transformCodingSystemPrompt,
   type UpdateSkillsRequest,
+  type UpdateWorkspaceRequest,
+  type WorkspaceProject,
+  type WorkspaceResponse,
   type WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
 import { createRepoMapTool, createWowMapTool } from "@squared-of-pi/tools";
+import { expandHomeDir } from "./git-diff.js";
 import { logSessionInit } from "./logger.js";
 import {
+  detectMultiProjectStack,
   detectWorkspaceStack,
   getBuiltinSkillsDir,
   matchWorkspaceSkills,
@@ -33,55 +44,147 @@ import {
 
 const DEFAULT_TITLE = "新对话";
 
-let activeWorkspaceCwd = path.resolve(
+const defaultWorkspaceDir = path.resolve(
   process.env.PI_CWD ?? path.resolve(import.meta.dirname, "../../.."),
 );
+
+let activeWorkspaceProjects: string[] = [defaultWorkspaceDir];
+let activeWorkspaceCwd = defaultWorkspaceDir;
+
+export function computeCommonAncestorDir(paths: readonly string[]): string {
+  if (paths.length === 0) return defaultWorkspaceDir;
+  const resolved = paths.map((p) => path.resolve(p));
+  if (resolved.length === 1) return resolved[0]!;
+
+  const splitAll = resolved.map((p) => p.split(path.sep));
+  const minLen = Math.min(...splitAll.map((parts) => parts.length));
+  const common: string[] = [];
+
+  for (let i = 0; i < minLen; i++) {
+    const seg = splitAll[0]![i]!;
+    if (splitAll.every((parts) => parts[i] === seg)) {
+      common.push(seg);
+    } else {
+      break;
+    }
+  }
+
+  if (common.length === 0) return path.sep;
+  if (common.length === 1 && common[0] === "") return path.sep;
+  return common.join(path.sep);
+}
 
 export function getWorkspaceCwd(): string {
   return activeWorkspaceCwd;
 }
 
-function expandHome(inputPath: string): string {
-  if (inputPath === "~") return os.homedir();
-  if (inputPath.startsWith("~/")) {
-    return path.join(os.homedir(), inputPath.slice(2));
-  }
-  return inputPath;
+export function getWorkspaceProjectPaths(): string[] {
+  return [...activeWorkspaceProjects];
 }
 
-export async function setWorkspaceCwd(nextCwd: string): Promise<string> {
-  const trimmed = nextCwd.trim();
+export function getWorkspaceProjects(): WorkspaceProject[] {
+  const cwd = activeWorkspaceCwd;
+  return activeWorkspaceProjects.map((projectPath) => {
+    const rel = path.relative(cwd, projectPath).split(path.sep).join("/");
+    return {
+      path: projectPath,
+      name: path.basename(projectPath) || projectPath,
+      relativePath: rel || ".",
+      stack: detectWorkspaceStack(projectPath),
+    };
+  });
+}
+
+export function getWorkspaceInfo(): WorkspaceResponse {
+  return {
+    cwd: activeWorkspaceCwd,
+    projects: getWorkspaceProjects(),
+  };
+}
+
+function getWorkspaceOverrideKey(): string {
+  return activeWorkspaceProjects.join("|");
+}
+
+export function buildWorkspaceProjectsPromptBlock(
+  projects: readonly WorkspaceProject[],
+): string {
+  if (projects.length <= 1) return "";
+  const lines = projects.map((p) => {
+    const stackStr = p.stack.length > 0 ? p.stack.join(", ") : "unknown";
+    return `- ${p.name} (path: "${p.relativePath}", stack: ${stackStr})`;
+  });
+  return [
+    "<workspace_projects>",
+    'Active workspace projects (focus ONLY on these selected projects; call repo_map(path="<rel>") / wow_map(path="<rel>") per project instead of scanning "." blindly):',
+    ...lines,
+    "</workspace_projects>",
+  ].join("\n");
+}
+
+function validateDirectoryPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
   if (!trimmed) {
     throw new Error("工作目录路径不能为空");
   }
-
-  const resolved = path.resolve(expandHome(trimmed));
+  const resolved = path.resolve(expandHomeDir(trimmed));
   if (!fs.existsSync(resolved)) {
     throw new Error(`目录不存在: ${resolved}`);
   }
-
-  const stat = fs.statSync(resolved);
-  if (!stat.isDirectory()) {
+  if (!fs.statSync(resolved).isDirectory()) {
     throw new Error(`目标路径不是目录: ${resolved}`);
   }
+  return resolved;
+}
 
-  if (resolved === activeWorkspaceCwd) {
-    return activeWorkspaceCwd;
+export async function setWorkspaceProjects(
+  input: UpdateWorkspaceRequest,
+): Promise<WorkspaceResponse> {
+  const rawList =
+    Array.isArray(input.projects) && input.projects.length > 0
+      ? input.projects
+      : input.cwd
+        ? [input.cwd]
+        : [];
+
+  if (rawList.length === 0) {
+    throw new Error("至少选择一个工作目录");
   }
 
-  // Dispose cached sessions from the previous workspace so each workspace
-  // cleanly reloads its own AGENTS.md, project skills, and tool cwd.
-  for (const [id, entry] of sessionCache.entries()) {
-    await entry.session.abort();
-    entry.session.dispose();
-    sessionCache.delete(id);
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawList) {
+    const resolved = validateDirectoryPath(raw);
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      deduped.push(resolved);
+    }
   }
 
-  activeWorkspaceCwd = resolved;
-  loggedInitOnce = false;
+  const nextCwd = computeCommonAncestorDir(deduped);
+  const unchanged =
+    nextCwd === activeWorkspaceCwd &&
+    deduped.length === activeWorkspaceProjects.length &&
+    deduped.every((p, i) => p === activeWorkspaceProjects[i]);
+
+  if (unchanged) {
+    return getWorkspaceInfo();
+  }
+
+  await disposeCachedSessions();
+  activeWorkspaceProjects = deduped;
+  activeWorkspaceCwd = nextCwd;
   resolvedModelName = null;
-  console.log(`\x1b[36m[workspace]\x1b[0m switched cwd -> ${activeWorkspaceCwd}`);
-  return activeWorkspaceCwd;
+
+  console.log(
+    `\x1b[36m[workspace]\x1b[0m switched cwd -> ${activeWorkspaceCwd} (projects=${activeWorkspaceProjects.map((p) => path.basename(p)).join(", ")})`,
+  );
+  return getWorkspaceInfo();
+}
+
+export async function setWorkspaceCwd(nextCwd: string): Promise<string> {
+  const res = await setWorkspaceProjects({ cwd: nextCwd });
+  return res.cwd;
 }
 
 export function getSessionDir(): string {
@@ -101,6 +204,8 @@ interface CachedSession {
 const sessionCache = new Map<string, CachedSession>();
 const manualSkillOverrides = new Map<string, Set<string>>();
 let loggedInitOnce = false;
+let activeProvider = process.env.PI_PROVIDER ?? "deepseek";
+let activeModelId = process.env.PI_MODEL ?? "deepseek-flash";
 let resolvedModelName: string | null = null;
 
 async function disposeCachedSessions(): Promise<void> {
@@ -112,11 +217,27 @@ async function disposeCachedSessions(): Promise<void> {
   loggedInitOnce = false;
 }
 
-async function discoverSkillsForCwd(cwd: string) {
+function collectProjectSkillDirs(projectPaths: readonly string[]): string[] {
+  const dirs = [getBuiltinSkillsDir()];
+  for (const projectPath of projectPaths) {
+    for (const rel of [".pi/skills", ".agents/skills"]) {
+      const candidate = path.join(projectPath, rel);
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+        dirs.push(candidate);
+      }
+    }
+  }
+  return dirs;
+}
+
+async function discoverSkillsForWorkspace(
+  cwd: string,
+  projectPaths: readonly string[],
+) {
   const loader = new DefaultResourceLoader({
     cwd,
     agentDir: getAgentDir(),
-    additionalSkillPaths: [getBuiltinSkillsDir()],
+    additionalSkillPaths: collectProjectSkillDirs(projectPaths),
     noExtensions: true,
     noPromptTemplates: true,
     noThemes: true,
@@ -128,19 +249,26 @@ async function discoverSkillsForCwd(cwd: string) {
 
 export async function getWorkspaceSkills(): Promise<WorkspaceSkillsResponse> {
   const cwd = getWorkspaceCwd();
-  const discovered = await discoverSkillsForCwd(cwd);
-  return matchWorkspaceSkills(cwd, discovered, manualSkillOverrides.get(cwd));
+  const projectPaths = getWorkspaceProjectPaths();
+  const discovered = await discoverSkillsForWorkspace(cwd, projectPaths);
+  return matchWorkspaceSkills(
+    projectPaths,
+    discovered,
+    manualSkillOverrides.get(getWorkspaceOverrideKey()),
+    getBuiltinSkillsDir(),
+    cwd,
+  );
 }
 
 export async function updateWorkspaceSkills(
   req: UpdateSkillsRequest,
 ): Promise<WorkspaceSkillsResponse> {
-  const cwd = getWorkspaceCwd();
+  const key = getWorkspaceOverrideKey();
   if (req.resetToAuto) {
-    manualSkillOverrides.delete(cwd);
+    manualSkillOverrides.delete(key);
   } else if (Array.isArray(req.enabledNames)) {
     manualSkillOverrides.set(
-      cwd,
+      key,
       new Set(req.enabledNames.map((n) => n.trim()).filter(Boolean)),
     );
   }
@@ -150,15 +278,125 @@ export async function updateWorkspaceSkills(
 }
 
 async function applyPreferredModel(session: AgentSession): Promise<void> {
-  const provider = process.env.PI_PROVIDER ?? "deepseek";
-  const modelId = process.env.PI_MODEL ?? "deepseek-flash";
-  const preferredModel = session.modelRuntime.getModel(provider, modelId);
+  const preferredModel = session.modelRuntime.getModel(
+    activeProvider,
+    activeModelId,
+  );
   if (preferredModel) {
     await session.setModel(preferredModel);
   }
   resolvedModelName = session.model
     ? `${session.model.provider}/${session.model.id}`
     : null;
+}
+
+async function withModelRuntimeSession<T>(
+  fn: (session: AgentSession) => Promise<T>,
+): Promise<T> {
+  const firstCached = sessionCache.values().next().value;
+  if (firstCached) {
+    return fn(firstCached.session);
+  }
+  const cwd = getWorkspaceCwd();
+  const { session } = await createAgentSession({
+    cwd,
+    sessionManager: SessionManager.inMemory(cwd),
+  });
+  try {
+    await applyPreferredModel(session);
+    return await fn(session);
+  } finally {
+    session.dispose();
+  }
+}
+
+export async function listAvailableModels(): Promise<ModelsResponse> {
+  return withModelRuntimeSession(async (session) => {
+    const available = await session.modelRuntime.getAvailable();
+    const models: ModelOption[] = available.map((m) => ({
+      provider: String(m.provider),
+      id: m.id,
+      name: m.name || m.id,
+      contextWindow: m.contextWindow,
+      reasoning: Boolean(m.reasoning),
+    }));
+
+    models.sort((a, b) => {
+      const aFull = `${a.provider}/${a.id}`;
+      const bFull = `${b.provider}/${b.id}`;
+      if (aFull === resolvedModelName) return -1;
+      if (bFull === resolvedModelName) return 1;
+      if (a.provider !== b.provider) return a.provider.localeCompare(b.provider);
+      return a.id.localeCompare(b.id);
+    });
+
+    const active =
+      resolvedModelName ??
+      (session.model ? `${session.model.provider}/${session.model.id}` : null);
+
+    return {
+      activeModel: active,
+      models,
+    };
+  });
+}
+
+export async function switchModel(
+  provider: string,
+  modelId: string,
+  sessionId?: string,
+): Promise<ModelsResponse> {
+  const cleanProvider = provider.trim();
+  const cleanModelId = modelId.trim();
+  if (!cleanProvider || !cleanModelId) {
+    throw new Error("provider and modelId are required");
+  }
+
+  await withModelRuntimeSession(async (probe) => {
+    const found = probe.modelRuntime.getModel(cleanProvider, cleanModelId);
+    if (!found) {
+      throw new Error(`Model not found: ${cleanProvider}/${cleanModelId}`);
+    }
+    const available = await probe.modelRuntime.getAvailable();
+    const isAvailable = available.some(
+      (m) => String(m.provider) === cleanProvider && m.id === cleanModelId,
+    );
+    if (!isAvailable) {
+      throw new Error(
+        `Model has no configured credentials: ${cleanProvider}/${cleanModelId}`,
+      );
+    }
+  });
+
+  activeProvider = cleanProvider;
+  activeModelId = cleanModelId;
+  resolvedModelName = `${cleanProvider}/${cleanModelId}`;
+
+  if (sessionId) {
+    const targetSession = await getOrOpenSession(sessionId);
+    if (targetSession) {
+      const targetModel = targetSession.modelRuntime.getModel(
+        cleanProvider,
+        cleanModelId,
+      );
+      if (targetModel) {
+        await targetSession.setModel(targetModel);
+      }
+    }
+  }
+
+  for (const entry of sessionCache.values()) {
+    const targetModel = entry.session.modelRuntime.getModel(
+      cleanProvider,
+      cleanModelId,
+    );
+    if (targetModel) {
+      await entry.session.setModel(targetModel);
+    }
+  }
+
+  console.log(`\x1b[36m[model]\x1b[0m switched -> ${resolvedModelName}`);
+  return listAvailableModels();
 }
 
 const VALID_PROMPT_MODES: readonly CodingPromptMode[] = [
@@ -177,33 +415,47 @@ export function getPromptMode(): CodingPromptMode {
 
 async function createServerResourceLoader(
   cwd: string,
+  projects: readonly WorkspaceProject[],
   mode: CodingPromptMode,
 ): Promise<DefaultResourceLoader> {
+  const projectPaths = projects.map((p) => p.path);
+  const projectsBlock = buildWorkspaceProjectsPromptBlock(projects);
+
   const extensionFactories: InlineExtension[] =
-    mode === "default"
+    mode === "default" && !projectsBlock
       ? []
       : [
           {
             name: "server-coding-prompt",
             factory: (pi) => {
-              pi.on("before_agent_start", (event) => ({
-                systemPrompt: transformCodingSystemPrompt(
-                  event.systemPrompt,
-                  mode,
-                ),
-              }));
+              pi.on("before_agent_start", (event) => {
+                let next =
+                  mode === "default"
+                    ? event.systemPrompt
+                    : transformCodingSystemPrompt(event.systemPrompt, mode);
+                if (projectsBlock) {
+                  next = `${next}\n\n${projectsBlock}`;
+                }
+                return { systemPrompt: next };
+              });
             },
           },
         ];
 
-  const manualOverride = manualSkillOverrides.get(cwd);
+  const manualOverride = manualSkillOverrides.get(getWorkspaceOverrideKey());
 
   const loader = new DefaultResourceLoader({
     cwd,
     agentDir: getAgentDir(),
-    additionalSkillPaths: [getBuiltinSkillsDir()],
+    additionalSkillPaths: collectProjectSkillDirs(projectPaths),
     skillsOverride: ({ skills, diagnostics }) => {
-      const matched = matchWorkspaceSkills(cwd, skills, manualOverride);
+      const matched = matchWorkspaceSkills(
+        projectPaths,
+        skills,
+        manualOverride,
+        getBuiltinSkillsDir(),
+        cwd,
+      );
       const enabledSet = new Set(
         matched.skills.filter((s) => s.enabled).map((s) => s.name),
       );
@@ -218,9 +470,9 @@ async function createServerResourceLoader(
   return loader;
 }
 
-function buildCustomTools(cwd: string) {
+function buildCustomTools(cwd: string, projectPaths: readonly string[]) {
   const tools = [createRepoMapTool(cwd)];
-  if (detectWorkspaceStack(cwd).includes("wow")) {
+  if (detectMultiProjectStack(projectPaths).includes("wow")) {
     tools.push(createWowMapTool(cwd));
   }
   return tools;
@@ -230,19 +482,30 @@ async function initSessionFromManager(
   sessionManager: SessionManager,
 ): Promise<AgentSession> {
   const cwd = getWorkspaceCwd();
+  const projects = getWorkspaceProjects();
+  const projectPaths = projects.map((p) => p.path);
   const promptMode = getPromptMode();
-  const resourceLoader = await createServerResourceLoader(cwd, promptMode);
+  const resourceLoader = await createServerResourceLoader(
+    cwd,
+    projects,
+    promptMode,
+  );
   const { session } = await createAgentSession({
     cwd,
     sessionManager,
     resourceLoader,
-    customTools: buildCustomTools(cwd),
+    customTools: buildCustomTools(cwd, projectPaths),
   });
   await applyPreferredModel(session);
 
   if (!loggedInitOnce) {
     loggedInitOnce = true;
-    logSessionInit(session, cwd, promptMode);
+    logSessionInit(
+      session,
+      cwd,
+      promptMode,
+      buildWorkspaceProjectsPromptBlock(projects),
+    );
   }
 
   const now = new Date().toISOString();
@@ -545,6 +808,180 @@ export async function getSessionDetail(
   };
 }
 
+function classifyTreeEntry(
+  node: SessionTreeNode,
+): { keep: boolean; kind: SessionTreeNodeKind; preview: string } {
+  const entry = node.entry as unknown as Record<string, unknown>;
+  const type = String(entry.type ?? "");
+
+  if (type === "message") {
+    const msg = entry.message as Record<string, unknown> | undefined;
+    const role = String(msg?.role ?? "");
+    if (role === "user") {
+      const text = extractTextFromContent(msg?.content).replace(/\s+/g, " ").trim();
+      return {
+        keep: true,
+        kind: "user",
+        preview: text ? truncateText(text, 100) : "(empty user message)",
+      };
+    }
+    if (role === "assistant") {
+      const text = extractTextFromContent(msg?.content).replace(/\s+/g, " ").trim();
+      let toolCount = 0;
+      if (Array.isArray(msg?.content)) {
+        toolCount = msg.content.filter(
+          (b) =>
+            Boolean(b) &&
+            typeof b === "object" &&
+            (b as Record<string, unknown>).type === "toolCall",
+        ).length;
+      }
+      const preview = text
+        ? truncateText(text, 100)
+        : toolCount > 0
+          ? `[${toolCount} tool call${toolCount > 1 ? "s" : ""}]`
+          : "(assistant turn)";
+      return { keep: true, kind: "assistant", preview };
+    }
+    if (role === "toolResult") {
+      return { keep: false, kind: "toolResult", preview: "" };
+    }
+    return { keep: false, kind: "other", preview: "" };
+  }
+
+  if (type === "compaction") {
+    const summary =
+      typeof entry.summary === "string"
+        ? entry.summary.replace(/\s+/g, " ").trim()
+        : "";
+    return {
+      keep: true,
+      kind: "compaction",
+      preview: summary ? truncateText(summary, 90) : "Context compacted",
+    };
+  }
+
+  if (type === "branch_summary") {
+    const summary =
+      typeof entry.summary === "string"
+        ? entry.summary.replace(/\s+/g, " ").trim()
+        : "";
+    return {
+      keep: true,
+      kind: "branch_summary",
+      preview: summary ? truncateText(summary, 90) : "Branch summary",
+    };
+  }
+
+  if (type === "model_change") {
+    const provider = String(entry.provider ?? "");
+    const modelId = String(entry.modelId ?? "");
+    return {
+      keep: true,
+      kind: "model_change",
+      preview: `Model -> ${provider}/${modelId}`,
+    };
+  }
+
+  return { keep: false, kind: "other", preview: "" };
+}
+
+function projectSessionTreeNodes(
+  nodes: SessionTreeNode[],
+  activeBranchIds: ReadonlySet<string>,
+  leafId: string | null,
+  parentId: string | null,
+): SessionTreeNodeItem[] {
+  const result: SessionTreeNodeItem[] = [];
+
+  for (const node of nodes) {
+    const { keep, kind, preview } = classifyTreeEntry(node);
+    if (!keep) {
+      // Fold skipped entries (e.g. toolResult, usage, metadata) upward so parent-child structure remains intact
+      const hoisted = projectSessionTreeNodes(
+        node.children,
+        activeBranchIds,
+        leafId,
+        parentId,
+      );
+      result.push(...hoisted);
+      continue;
+    }
+
+    const id = node.entry.id;
+    const children = projectSessionTreeNodes(
+      node.children,
+      activeBranchIds,
+      leafId,
+      id,
+    );
+    const isOnActiveBranch = activeBranchIds.has(id);
+    const hasActiveChild = children.some((c) => c.isOnActiveBranch);
+    const isLeaf = id === leafId || (isOnActiveBranch && !hasActiveChild);
+
+    result.push({
+      id,
+      parentId,
+      kind,
+      preview,
+      timestamp: node.entry.timestamp,
+      isOnActiveBranch,
+      isLeaf,
+      children,
+    });
+  }
+
+  return result;
+}
+
+export async function getSessionTree(
+  sessionId: string,
+): Promise<SessionTreeResponse | null> {
+  const session = await getOrOpenSession(sessionId);
+  if (!session) return null;
+
+  const rawTree = session.sessionManager.getTree();
+  const leafId = session.sessionManager.getLeafId();
+  const activeBranch = session.sessionManager.getBranch();
+  const activeBranchIds = new Set(activeBranch.map((e) => e.id));
+
+  return {
+    sessionId,
+    leafId,
+    roots: projectSessionTreeNodes(rawTree, activeBranchIds, leafId, null),
+  };
+}
+
+export async function navigateSessionTree(
+  sessionId: string,
+  targetId: string,
+  summarize = false,
+): Promise<NavigateTreeResponse | null> {
+  const session = await getOrOpenSession(sessionId);
+  if (!session) return null;
+
+  const cleanTarget = targetId.trim();
+  if (!cleanTarget) {
+    throw new Error("targetId is required");
+  }
+
+  const navResult = await session.navigateTree(cleanTarget, { summarize });
+  touchSession(sessionId);
+
+  const detail = await getSessionDetail(sessionId);
+  const tree = await getSessionTree(sessionId);
+  if (!detail || !tree) return null;
+
+  return {
+    detail,
+    tree,
+    ...(navResult.editorText !== undefined
+      ? { editorText: navResult.editorText }
+      : {}),
+    cancelled: navResult.cancelled,
+  };
+}
+
 export async function compactSession(
   sessionId: string,
   instructions?: string,
@@ -599,30 +1036,44 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
 export async function getRuntimeStatus(): Promise<{
   model: string | null;
   cwd: string;
+  projects: WorkspaceProject[];
   sessionDir: string;
 }> {
+  const cwd = getWorkspaceCwd();
+  const projects = getWorkspaceProjects();
+
   if (!resolvedModelName) {
     // Lazily inspect model without polluting disk with an empty session
-    const cwd = getWorkspaceCwd();
+    const projectPaths = projects.map((p) => p.path);
     const promptMode = getPromptMode();
-    const resourceLoader = await createServerResourceLoader(cwd, promptMode);
+    const resourceLoader = await createServerResourceLoader(
+      cwd,
+      projects,
+      promptMode,
+    );
     const { session } = await createAgentSession({
       cwd,
       sessionManager: SessionManager.inMemory(cwd),
       resourceLoader,
-      customTools: buildCustomTools(cwd),
+      customTools: buildCustomTools(cwd, projectPaths),
     });
     await applyPreferredModel(session);
     if (!loggedInitOnce) {
       loggedInitOnce = true;
-      logSessionInit(session, cwd, promptMode);
+      logSessionInit(
+        session,
+        cwd,
+        promptMode,
+        buildWorkspaceProjectsPromptBlock(projects),
+      );
     }
     session.dispose();
   }
 
   return {
     model: resolvedModelName,
-    cwd: getWorkspaceCwd(),
+    cwd,
+    projects,
     sessionDir: getSessionDir(),
   };
 }

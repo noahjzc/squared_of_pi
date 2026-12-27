@@ -5,22 +5,135 @@ export {
   transformCodingSystemPrompt,
 } from "./coding-prompt.js";
 
+export interface WorkspaceProject {
+  path: string;
+  name: string;
+  relativePath: string;
+  stack: string[];
+}
+
 export interface HealthResponse {
   status: "ok";
   service: string;
   piSdkReady: boolean;
   model: string | null;
   cwd: string;
+  projects: WorkspaceProject[];
   sessionDir: string;
   timestamp: string;
 }
 
 export interface WorkspaceResponse {
   cwd: string;
+  projects: WorkspaceProject[];
 }
 
 export interface UpdateWorkspaceRequest {
-  cwd: string;
+  projects?: string[];
+  cwd?: string;
+}
+
+export interface DirectoryChild {
+  name: string;
+  path: string;
+  isGitRepo: boolean;
+  stack: string[];
+}
+
+export interface WorkspaceChildrenResponse {
+  parent: string;
+  children: DirectoryChild[];
+}
+
+export type GitDiffFileStatus =
+  | "modified"
+  | "added"
+  | "deleted"
+  | "renamed"
+  | "untracked";
+
+export interface GitDiffFile {
+  path: string;
+  status: GitDiffFileStatus;
+  additions: number;
+  deletions: number;
+  diff: string;
+}
+
+export interface ProjectGitDiff {
+  projectPath: string;
+  projectName: string;
+  relativePath: string;
+  branch: string | null;
+  isGitRepo: boolean;
+  files: GitDiffFile[];
+}
+
+export interface GitDiffResponse {
+  projects: ProjectGitDiff[];
+  totalFiles: number;
+}
+
+export interface GitRevertRequest {
+  projectPath: string;
+  filePath: string;
+}
+
+export interface ModelOption {
+  provider: string;
+  id: string;
+  name: string;
+  contextWindow: number;
+  reasoning: boolean;
+}
+
+export interface ModelsResponse {
+  activeModel: string | null;
+  models: ModelOption[];
+}
+
+export interface UpdateModelRequest {
+  provider: string;
+  modelId: string;
+  sessionId?: string;
+}
+
+export type SessionTreeNodeKind =
+  | "user"
+  | "assistant"
+  | "toolResult"
+  | "compaction"
+  | "branch_summary"
+  | "model_change"
+  | "other";
+
+export interface SessionTreeNodeItem {
+  id: string;
+  parentId: string | null;
+  kind: SessionTreeNodeKind;
+  preview: string;
+  timestamp: string;
+  isOnActiveBranch: boolean;
+  isLeaf: boolean;
+  children: SessionTreeNodeItem[];
+}
+
+export interface SessionTreeResponse {
+  sessionId: string;
+  leafId: string | null;
+  roots: SessionTreeNodeItem[];
+}
+
+export interface NavigateTreeRequest {
+  targetId: string;
+  summarize?: boolean;
+}
+
+export interface NavigateTreeResponse {
+  detail: SessionDetail;
+  tree: SessionTreeResponse;
+  editorText?: string;
+  cancelled: boolean;
 }
 
 export interface SkillSummary {

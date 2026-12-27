@@ -4,12 +4,20 @@ import type {
   ChatRequest,
   ChatStreamEvent,
   CompactRequest,
+  GitRevertRequest,
   HealthResponse,
+  NavigateTreeRequest,
+  UpdateModelRequest,
   UpdateSkillsRequest,
   UpdateWorkspaceRequest,
 } from "@squared-of-pi/shared";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
+import {
+  getWorkspaceGitDiff,
+  listDirectoryChildren,
+  revertProjectFile,
+} from "./git-diff.js";
 import { createChatRunLogger } from "./logger.js";
 import {
   buildSessionSummary,
@@ -21,10 +29,16 @@ import {
   getOrOpenSession,
   getRuntimeStatus,
   getSessionDetail,
-  getWorkspaceCwd,
+  getSessionTree,
+  getWorkspaceInfo,
+  getWorkspaceProjectPaths,
+  getWorkspaceProjects,
   getWorkspaceSkills,
+  listAvailableModels,
   listSessions,
-  setWorkspaceCwd,
+  navigateSessionTree,
+  setWorkspaceProjects,
+  switchModel,
   touchSession,
   updateWorkspaceSkills,
 } from "./pi-runtime.js";
@@ -39,6 +53,7 @@ app.get("/api/health", async (c) => {
     piSdkReady: true,
     model: info.model,
     cwd: info.cwd,
+    projects: info.projects,
     sessionDir: info.sessionDir,
     timestamp: new Date().toISOString(),
   };
@@ -46,17 +61,51 @@ app.get("/api/health", async (c) => {
 });
 
 app.get("/api/workspace", (c) => {
-  return c.json({ cwd: getWorkspaceCwd() });
+  return c.json(getWorkspaceInfo());
 });
 
 app.put("/api/workspace", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Partial<UpdateWorkspaceRequest>;
+  const body = (await c.req.json().catch(() => ({}))) as UpdateWorkspaceRequest;
   try {
-    const cwd = await setWorkspaceCwd(body.cwd ?? "");
-    return c.json({ cwd });
+    const info = await setWorkspaceProjects(body);
+    return c.json(info);
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to switch workspace";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.get("/api/workspace/children", (c) => {
+  const dir = c.req.query("dir") ?? "";
+  try {
+    const data = listDirectoryChildren(dir);
+    return c.json(data);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to list directory children";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.get("/api/git/diff", async (c) => {
+  const data = await getWorkspaceGitDiff(getWorkspaceProjects());
+  return c.json(data);
+});
+
+app.post("/api/git/revert", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Partial<GitRevertRequest>;
+  try {
+    await revertProjectFile(
+      getWorkspaceProjectPaths(),
+      body.projectPath ?? "",
+      body.filePath ?? "",
+    );
+    const updated = await getWorkspaceGitDiff(getWorkspaceProjects());
+    return c.json(updated);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to revert file";
     return c.json({ error: message }, 400);
   }
 });
@@ -74,6 +123,33 @@ app.put("/api/skills", async (c) => {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to update skills";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.get("/api/models", async (c) => {
+  try {
+    const data = await listAvailableModels();
+    return c.json(data);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to list models";
+    return c.json({ error: message }, 500);
+  }
+});
+
+app.put("/api/models", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Partial<UpdateModelRequest>;
+  try {
+    const data = await switchModel(
+      body.provider ?? "",
+      body.modelId ?? "",
+      body.sessionId,
+    );
+    return c.json(data);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to switch model";
     return c.json({ error: message }, 400);
   }
 });
@@ -113,6 +189,34 @@ app.post("/api/sessions/:id/compact", async (c) => {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to compact session";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.get("/api/sessions/:id/tree", async (c) => {
+  const tree = await getSessionTree(c.req.param("id"));
+  if (!tree) {
+    return c.json({ error: "Session not found" }, 404);
+  }
+  return c.json(tree);
+});
+
+app.post("/api/sessions/:id/navigate", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req.json().catch(() => ({}))) as Partial<NavigateTreeRequest>;
+  try {
+    const result = await navigateSessionTree(
+      id,
+      body.targetId ?? "",
+      Boolean(body.summarize),
+    );
+    if (!result) {
+      return c.json({ error: "Session not found" }, 404);
+    }
+    return c.json(result);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to navigate session tree";
     return c.json({ error: message }, 400);
   }
 });

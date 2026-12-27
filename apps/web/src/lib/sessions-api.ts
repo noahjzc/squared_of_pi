@@ -1,8 +1,17 @@
 import type {
   CompactResponse,
+  GitDiffResponse,
+  GitRevertRequest,
+  ModelsResponse,
+  NavigateTreeRequest,
+  NavigateTreeResponse,
   SessionDetail,
   SessionSummary,
+  SessionTreeResponse,
+  UpdateModelRequest,
   UpdateSkillsRequest,
+  UpdateWorkspaceRequest,
+  WorkspaceChildrenResponse,
   WorkspaceResponse,
   WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
@@ -53,15 +62,101 @@ export async function compactSessionById(
   return data;
 }
 
-export async function updateWorkspaceCwd(
-  cwd: string,
+export async function updateWorkspace(
+  req: UpdateWorkspaceRequest,
 ): Promise<WorkspaceResponse> {
   const res = await fetch("/api/workspace", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ cwd }),
+    body: JSON.stringify(req),
   });
   const data = (await res.json()) as WorkspaceResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function fetchWorkspaceChildren(
+  dir: string,
+): Promise<WorkspaceChildrenResponse> {
+  const res = await fetch(
+    `/api/workspace/children?dir=${encodeURIComponent(dir)}`,
+  );
+  const data = (await res.json()) as WorkspaceChildrenResponse & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function fetchGitDiff(): Promise<GitDiffResponse> {
+  const res = await fetch("/api/git/diff");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as GitDiffResponse;
+}
+
+export async function revertGitFile(
+  req: GitRevertRequest,
+): Promise<GitDiffResponse> {
+  const res = await fetch("/api/git/revert", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  const data = (await res.json()) as GitDiffResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function fetchModels(): Promise<ModelsResponse> {
+  const res = await fetch("/api/models");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as ModelsResponse;
+}
+
+export async function updateModel(
+  req: UpdateModelRequest,
+): Promise<ModelsResponse> {
+  const res = await fetch("/api/models", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  const data = (await res.json()) as ModelsResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function fetchSessionTree(
+  sessionId: string,
+): Promise<SessionTreeResponse> {
+  const res = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/tree`,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as SessionTreeResponse;
+}
+
+export async function navigateSessionTreeById(
+  sessionId: string,
+  req: NavigateTreeRequest,
+): Promise<NavigateTreeResponse> {
+  const res = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/navigate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    },
+  );
+  const data = (await res.json()) as NavigateTreeResponse & { error?: string };
   if (!res.ok) {
     throw new Error(data.error ?? `HTTP ${res.status}`);
   }

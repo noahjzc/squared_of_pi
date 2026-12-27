@@ -107,6 +107,7 @@ export function logSessionInit(
   session: AgentSession,
   cwd: string,
   promptMode: CodingPromptMode = "coding-lean",
+  extraPromptBlock = "",
 ): void {
   const model = session.model
     ? `${session.model.provider}/${session.model.id}`
@@ -117,6 +118,9 @@ export function logSessionInit(
     systemPrompt = transformCodingSystemPrompt(rawSystemPrompt, promptMode);
   } catch {
     systemPrompt = rawSystemPrompt;
+  }
+  if (extraPromptBlock) {
+    systemPrompt = `${systemPrompt}\n\n${extraPromptBlock}`;
   }
   const tools = session.agent.state.tools ?? [];
   const activeSkills = session.resourceLoader.getSkills().skills;
