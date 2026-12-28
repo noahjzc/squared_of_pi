@@ -151,6 +151,7 @@ export async function attachSessionStream(
 export function subscribeGlobalRunEvents(
   onEvent: (event: GlobalRunEvent) => void,
   signal?: AbortSignal,
+  options?: { onReconnect?: () => void },
 ): () => void {
   let stopped = Boolean(signal?.aborted);
   let activeController: AbortController | null = null;
@@ -171,6 +172,7 @@ export function subscribeGlobalRunEvents(
   }
 
   const connect = async () => {
+    let hasConnectedOnce = false;
     while (!stopped) {
       const controller = new AbortController();
       activeController = controller;
@@ -183,6 +185,14 @@ export function subscribeGlobalRunEvents(
         if (!response.ok || !response.body) {
           throw new Error(`Global events HTTP ${response.status}`);
         }
+        if (hasConnectedOnce) {
+          try {
+            options?.onReconnect?.();
+          } catch {
+            // Never let reconnect hook error break the SSE stream loop
+          }
+        }
+        hasConnectedOnce = true;
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";

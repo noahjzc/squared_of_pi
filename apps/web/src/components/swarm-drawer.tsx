@@ -342,10 +342,11 @@ export function SwarmPanel({
 
   const selectedSummary = swarms.find((s) => s.id === selectedId);
   const selectedUpdatedAt = selectedSummary?.updatedAt;
+  const selectedStatus = selectedSummary?.status;
   useEffect(() => {
     if (!selectedId || !selectedUpdatedAt) return;
     void loadDetail(selectedId);
-  }, [selectedId, selectedUpdatedAt, loadDetail]);
+  }, [selectedId, selectedUpdatedAt, selectedStatus, loadDetail]);
 
   const handleRefresh = async () => {
     setRefreshing(true);

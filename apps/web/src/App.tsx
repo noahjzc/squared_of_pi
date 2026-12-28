@@ -726,7 +726,13 @@ export function App() {
           void Promise.all([syncSessionMetadata(sessionId), loadGitDiff()]);
         }
       }
-    }, globalController.signal);
+    }, globalController.signal, {
+      onReconnect: () => {
+        void loadSwarms();
+        void refreshSessions();
+        void loadBackgroundTasks();
+      },
+    });
 
     return () => {
       unsubscribeGlobal();
