@@ -9,6 +9,7 @@ import type {
   HealthResponse,
   NavigateTreeRequest,
   PostSwarmMessageRequest,
+  RenameSessionRequest,
   ResolveSwarmApprovalRequest,
   StartChatResponse,
   StartSwarmRequest,
@@ -40,13 +41,19 @@ import {
   getWorkspaceSkills,
   listAvailableModels,
   listSessions,
+  listWorkspaceFiles,
   navigateSessionTree,
+  renameSession,
   setWorkspaceProjects,
   switchModel,
   updateWorkspaceMcpServer,
   updateWorkspaceSkills,
 } from "./pi-runtime.js";
-import { RunConflictError, runManager } from "./run-manager.js";
+import {
+  RunConflictError,
+  runManager,
+  validateChatImages,
+} from "./run-manager.js";
 import { swarmManager } from "./swarm/swarm-manager.js";
 import { listWorkflowPlugins } from "./swarm/workflow-loader.js";
 import { taskManager } from "./task-manager.js";
@@ -92,6 +99,20 @@ app.get("/api/workspace/children", (c) => {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to list directory children";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.get("/api/workspace/files", (c) => {
+  const q = c.req.query("q") ?? "";
+  const rawLimit = Number(c.req.query("limit") ?? 40);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 40;
+  try {
+    const data = listWorkspaceFiles(q, limit);
+    return c.json(data);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to list workspace files";
     return c.json({ error: message }, 400);
   }
 });
@@ -195,6 +216,24 @@ app.get("/api/sessions/:id", async (c) => {
     return c.json({ error: "Session not found" }, 404);
   }
   return c.json(detail);
+});
+
+app.patch("/api/sessions/:id", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req
+    .json()
+    .catch(() => ({}))) as Partial<RenameSessionRequest>;
+  try {
+    const summary = await renameSession(id, body.name ?? "");
+    if (!summary) {
+      return c.json({ error: "Session not found" }, 404);
+    }
+    return c.json({ session: summary });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to rename session";
+    return c.json({ error: message }, 400);
+  }
 });
 
 app.delete("/api/sessions/:id", async (c) => {
@@ -508,7 +547,16 @@ app.get("/api/sessions/:id/stream", (c) => {
 
 app.post("/api/chat/start", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as Partial<ChatRequest>;
-  const prompt = body.prompt?.trim();
+  let images: ChatRequest["images"];
+  try {
+    images = validateChatImages(body.images);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Invalid image attachments";
+    return c.json({ error: message }, 400);
+  }
+
+  const prompt = body.prompt?.trim() || (images && images.length > 0 ? "请查看图片" : "");
   if (!prompt) {
     return c.json({ error: "prompt is required" }, 400);
   }
@@ -522,7 +570,7 @@ app.post("/api/chat/start", async (c) => {
   }
 
   try {
-    const runId = runManager.startRun(session, prompt);
+    const runId = runManager.startRun(session, prompt, { images });
     const payload: StartChatResponse = {
       session: buildSessionSummary(session),
       runId,
@@ -540,7 +588,16 @@ app.post("/api/chat/start", async (c) => {
 
 app.post("/api/chat", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as Partial<ChatRequest>;
-  const prompt = body.prompt?.trim();
+  let images: ChatRequest["images"];
+  try {
+    images = validateChatImages(body.images);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Invalid image attachments";
+    return c.json({ error: message }, 400);
+  }
+
+  const prompt = body.prompt?.trim() || (images && images.length > 0 ? "请查看图片" : "");
   if (!prompt) {
     return c.json({ error: "prompt is required" }, 400);
   }
@@ -554,7 +611,7 @@ app.post("/api/chat", async (c) => {
   }
 
   try {
-    runManager.startRun(session, prompt);
+    runManager.startRun(session, prompt, { images });
   } catch (err) {
     if (err instanceof RunConflictError) {
       return c.json({ error: err.message }, 409);

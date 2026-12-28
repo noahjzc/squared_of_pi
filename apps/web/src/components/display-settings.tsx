@@ -1,18 +1,27 @@
 import { Button } from "@base-ui/react/button";
 import { Popover } from "@base-ui/react/popover";
 import { cn } from "@/lib/utils";
-import { RotateCcw, SlidersHorizontal } from "lucide-react";
+import {
+  Monitor,
+  Moon,
+  RotateCcw,
+  SlidersHorizontal,
+  Sun,
+} from "lucide-react";
 
 export type ChatWidthPreset = "768" | "960" | "1152" | "1344" | "full";
+export type ThemeMode = "dark" | "light" | "system";
 
 export interface DisplaySettings {
   chatWidth: ChatWidthPreset;
   fontSize: number;
+  theme: ThemeMode;
 }
 
 export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
   chatWidth: "960",
   fontSize: 14,
+  theme: "dark",
 };
 
 const STORAGE_KEY = "squared-of-pi:display-settings";
@@ -29,7 +38,35 @@ const WIDTH_PRESETS: ReadonlyArray<{
   { value: "full", label: "全宽", hint: "100%" },
 ];
 
+const THEME_PRESETS: ReadonlyArray<{
+  value: ThemeMode;
+  label: string;
+  icon: typeof Moon;
+}> = [
+  { value: "dark", label: "深色", icon: Moon },
+  { value: "light", label: "浅色", icon: Sun },
+  { value: "system", label: "跟随系统", icon: Monitor },
+];
+
 const FONT_SIZE_PRESETS = [13, 14, 15, 16, 18] as const;
+
+export function resolveEffectiveTheme(mode: ThemeMode): "dark" | "light" {
+  if (mode === "light" || mode === "dark") return mode;
+  if (
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-color-scheme: light)").matches
+  ) {
+    return "light";
+  }
+  return "dark";
+}
+
+export function applyThemeToDocument(mode: ThemeMode): void {
+  if (typeof document === "undefined") return;
+  const effective = resolveEffectiveTheme(mode);
+  document.documentElement.dataset.theme = effective;
+  document.documentElement.style.colorScheme = effective;
+}
 
 export function loadDisplaySettings(): DisplaySettings {
   try {
@@ -44,7 +81,10 @@ export function loadDisplaySettings(): DisplaySettings {
         ? Math.round(parsed.fontSize)
         : DEFAULT_DISPLAY_SETTINGS.fontSize;
     const fontSize = Math.max(12, Math.min(20, rawFont));
-    return { chatWidth: validWidth, fontSize };
+    const validTheme = THEME_PRESETS.some((t) => t.value === parsed.theme)
+      ? (parsed.theme as ThemeMode)
+      : DEFAULT_DISPLAY_SETTINGS.theme;
+    return { chatWidth: validWidth, fontSize, theme: validTheme };
   } catch {
     return DEFAULT_DISPLAY_SETTINGS;
   }
@@ -73,20 +113,26 @@ export function DisplaySettingsControl({
 }: DisplaySettingsControlProps) {
   const isDefault =
     settings.chatWidth === DEFAULT_DISPLAY_SETTINGS.chatWidth &&
-    settings.fontSize === DEFAULT_DISPLAY_SETTINGS.fontSize;
+    settings.fontSize === DEFAULT_DISPLAY_SETTINGS.fontSize &&
+    settings.theme === DEFAULT_DISPLAY_SETTINGS.theme;
 
   return (
     <Popover.Root>
       <Popover.Trigger
-        title="调整对话宽度与字体大小"
-        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+        title="调整主题、对话宽度与字体大小"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
       >
         <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-        <span>显示</span>
+        <span>Aa</span>
       </Popover.Trigger>
 
       <Popover.Portal>
-        <Popover.Positioner side="bottom" align="end" sideOffset={8} className="z-50">
+        <Popover.Positioner
+          side="bottom"
+          align="end"
+          sideOffset={8}
+          className="z-50"
+        >
           <Popover.Popup className="w-80 rounded-2xl border border-zinc-800 bg-zinc-900 p-4 text-zinc-100 shadow-2xl">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-zinc-100">
@@ -103,6 +149,36 @@ export function DisplaySettingsControl({
             </div>
 
             <div className="mt-3.5 space-y-4">
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <span className="text-zinc-400">外观主题</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {THEME_PRESETS.map((preset) => {
+                    const Icon = preset.icon;
+                    const active = settings.theme === preset.value;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() =>
+                          onChange({ ...settings, theme: preset.value })
+                        }
+                        className={cn(
+                          "inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition",
+                          active
+                            ? "border-sky-500/80 bg-sky-950/60 text-sky-200"
+                            : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
+                        )}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        <span>{preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div>
                 <div className="mb-1.5 flex items-center justify-between text-[11px]">
                   <span className="text-zinc-400">对话宽度</span>
@@ -159,18 +235,20 @@ export function DisplaySettingsControl({
                       fontSize: Number(e.target.value),
                     })
                   }
-                  className="w-full cursor-pointer accent-sky-400"
+                  className="w-full accent-sky-400"
                 />
-                <div className="mt-2 grid grid-cols-5 gap-1">
+                <div className="mt-2 flex items-center justify-between gap-1">
                   {FONT_SIZE_PRESETS.map((size) => {
                     const active = settings.fontSize === size;
                     return (
                       <button
                         key={size}
                         type="button"
-                        onClick={() => onChange({ ...settings, fontSize: size })}
+                        onClick={() =>
+                          onChange({ ...settings, fontSize: size })
+                        }
                         className={cn(
-                          "rounded-lg border py-1 font-mono text-[11px] transition",
+                          "flex-1 rounded-md border py-1 font-mono text-[11px] transition",
                           active
                             ? "border-sky-500/80 bg-sky-950/60 text-sky-200"
                             : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",

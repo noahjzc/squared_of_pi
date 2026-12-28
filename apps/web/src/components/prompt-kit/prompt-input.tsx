@@ -86,13 +86,14 @@ export function PromptInputTextarea({
   }, [value, maxHeight]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    onKeyDown?.(e);
+    if (e.defaultPrevented) return;
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (!isLoading) {
         onSubmit?.();
       }
     }
-    onKeyDown?.(e);
   };
 
   return (

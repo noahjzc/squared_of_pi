@@ -1,6 +1,7 @@
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type {
   ActiveRunSnapshot,
+  ChatImageAttachment,
   ChatMessage,
   ChatStreamEvent,
   ChatStreamPhase,
@@ -10,12 +11,66 @@ import type {
 } from "@squared-of-pi/shared";
 import { createChatRunLogger } from "./logger.js";
 
+const MAX_IMAGES_PER_PROMPT = 4;
+const MAX_IMAGE_BASE64_BYTES = 5 * 1024 * 1024;
+const ALLOWED_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+export function validateChatImages(
+  rawImages?: ChatImageAttachment[],
+): ChatImageAttachment[] | undefined {
+  if (!rawImages || rawImages.length === 0) return undefined;
+  if (!Array.isArray(rawImages)) {
+    throw new Error("images must be an array");
+  }
+  if (rawImages.length > MAX_IMAGES_PER_PROMPT) {
+    throw new Error(`Too many images (max ${MAX_IMAGES_PER_PROMPT} per prompt)`);
+  }
+  const validated: ChatImageAttachment[] = [];
+  for (const img of rawImages) {
+    if (!img || typeof img !== "object") {
+      throw new Error("Invalid image attachment");
+    }
+    const mimeType =
+      typeof img.mimeType === "string" ? img.mimeType.trim().toLowerCase() : "";
+    if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+      throw new Error(
+        `Unsupported image type "${mimeType}". Allowed: image/png, image/jpeg, image/webp, image/gif`,
+      );
+    }
+    const data = typeof img.data === "string" ? img.data.trim() : "";
+    if (!data) {
+      throw new Error("Image attachment data is empty");
+    }
+    if (data.length > MAX_IMAGE_BASE64_BYTES) {
+      throw new Error("Image attachment exceeds 5MB base64 size limit");
+    }
+    validated.push({
+      data,
+      mimeType,
+      ...(typeof img.name === "string" && img.name.trim()
+        ? { name: img.name.trim().slice(0, 120) }
+        : {}),
+    });
+  }
+  return validated;
+}
+
 export interface RunnableSession {
   readonly sessionId: string;
   readonly model?: { provider: string; id: string } | null;
   readonly messages: ReadonlyArray<unknown>;
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
-  prompt(text: string): Promise<void>;
+  prompt(
+    text: string,
+    options?: {
+      images?: Array<{ type: "image"; data: string; mimeType: string }>;
+    },
+  ): Promise<void>;
   followUp(text: string): Promise<unknown>;
   abort(): Promise<void>;
 }
@@ -48,6 +103,7 @@ export interface RunFinishResult {
 
 export interface StartRunOptions {
   maxTurns?: number;
+  images?: ChatImageAttachment[];
   onFinished?: (result: RunFinishResult) => void;
 }
 
@@ -56,6 +112,7 @@ interface ActiveRun {
   sessionId: string;
   session: RunnableSession;
   userPrompt: string;
+  userImages?: ChatImageAttachment[];
   status: SessionRunStatus;
   aborted: boolean;
   manualAbort: boolean;
@@ -114,6 +171,7 @@ export class RunManager {
     return {
       runId: run.runId,
       userPrompt: run.userPrompt,
+      ...(run.userImages ? { userImages: run.userImages } : {}),
       assistant: cloneAssistantMessage(run.draftAssistant),
       ...(run.phase ? { phase: run.phase } : {}),
       ...(run.phaseDetail ? { detail: run.phaseDetail } : {}),
@@ -228,11 +286,13 @@ export class RunManager {
       resolveCompletion = resolve;
     });
 
+    const validatedImages = validateChatImages(options?.images);
     const run: ActiveRun = {
       runId,
       sessionId,
       session,
       userPrompt: prompt,
+      ...(validatedImages ? { userImages: validatedImages } : {}),
       status: "running",
       aborted: false,
       manualAbort: false,
@@ -365,7 +425,16 @@ export class RunManager {
 
     void (async () => {
       try {
-        await session.prompt(prompt);
+        const promptOpts = validatedImages
+          ? {
+              images: validatedImages.map((img) => ({
+                type: "image" as const,
+                data: img.data,
+                mimeType: img.mimeType,
+              })),
+            }
+          : undefined;
+        await session.prompt(prompt, promptOpts);
         this.hooks.touchSession?.(sessionId);
         run.status = run.aborted ? "aborted" : run.error ? "error" : "done";
         run.finishedAt = new Date().toISOString();
@@ -430,6 +499,7 @@ export class RunManager {
         type: "run_snapshot",
         runId: run.runId,
         userPrompt: run.userPrompt,
+        ...(run.userImages ? { userImages: run.userImages } : {}),
         assistant: cloneAssistantMessage(run.draftAssistant),
         ...(run.phase ? { phase: run.phase } : {}),
         ...(run.phaseDetail ? { detail: run.phaseDetail } : {}),

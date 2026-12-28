@@ -22,6 +22,7 @@ import type {
   UpdateSkillsRequest,
   UpdateWorkspaceRequest,
   WorkspaceChildrenResponse,
+  WorkspaceFilesResponse,
   WorkspaceResponse,
   WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
@@ -51,6 +52,37 @@ export async function deleteSessionById(id: string): Promise<void> {
     method: "DELETE",
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+export async function renameSessionById(
+  id: string,
+  name: string,
+): Promise<SessionSummary> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  const data = (await res.json()) as {
+    session: SessionSummary;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data.session;
+}
+
+export async function fetchWorkspaceFiles(
+  q: string,
+  limit = 40,
+): Promise<WorkspaceFilesResponse> {
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  params.set("limit", String(limit));
+  const res = await fetch(`/api/workspace/files?${params.toString()}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as WorkspaceFilesResponse;
 }
 
 export async function compactSessionById(

@@ -14,6 +14,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import {
+  type ChatImageAttachment,
   type ChatMessage,
   type ChatToolActivity,
   type CodingPromptMode,
@@ -33,6 +34,7 @@ import {
   type UpdateMcpServerRequest,
   type UpdateSkillsRequest,
   type UpdateWorkspaceRequest,
+  type WorkspaceFilesResponse,
   type WorkspaceProject,
   type WorkspaceResponse,
   type WorkspaceSkillsResponse,
@@ -1037,6 +1039,24 @@ function extractThinkingFromContent(content: unknown): string {
     .join("\n");
 }
 
+function extractImagesFromContent(content: unknown): ChatImageAttachment[] {
+  if (!Array.isArray(content)) return [];
+  const images: ChatImageAttachment[] = [];
+  for (const block of content) {
+    if (
+      block &&
+      typeof block === "object" &&
+      (block as Record<string, unknown>).type === "image"
+    ) {
+      const b = block as Record<string, unknown>;
+      if (typeof b.data === "string" && typeof b.mimeType === "string") {
+        images.push({ data: b.data, mimeType: b.mimeType });
+      }
+    }
+  }
+  return images;
+}
+
 function truncateText(text: string, maxChars = 4000): string {
   if (text.length <= maxChars) return text;
   return `${text.slice(0, maxChars)}\n... [truncated, total ${text.length} chars]`;
@@ -1083,10 +1103,12 @@ export function extractChatMessages(session: AgentSession): ChatMessage[] {
 
     if (role === "user") {
       const text = extractTextFromContent(raw.content);
+      const images = extractImagesFromContent(raw.content);
       result.push({
         id: `hist-u-${i}`,
         role: "user",
         content: text,
+        ...(images.length > 0 ? { images } : {}),
       });
       continue;
     }
@@ -1570,6 +1592,183 @@ export async function compactSession(
     estimatedTokensAfter: result.estimatedTokensAfter,
     contextUsage: getSessionContextUsage(session),
   };
+}
+
+export async function renameSession(
+  sessionId: string,
+  name: string,
+): Promise<SessionSummary | null> {
+  const cleanName = name.replace(/\s+/g, " ").trim();
+  if (!cleanName) {
+    throw new Error("会话名称不能为空");
+  }
+  if (cleanName.length > 80) {
+    throw new Error("会话名称不能超过 80 个字符");
+  }
+  const session = await getOrOpenSession(sessionId);
+  if (!session) return null;
+  session.setSessionName(cleanName);
+  touchSession(sessionId);
+  return buildSessionSummary(session);
+}
+
+const SKIP_FILE_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "build",
+  ".gradle",
+  "target",
+  ".pi-sessions",
+  ".cache",
+  "jobs",
+  ".idea",
+  ".vscode",
+  "__pycache__",
+  ".next",
+]);
+
+const SKIP_FILENAMES = new Set([
+  "pnpm-lock.yaml",
+  "package-lock.json",
+  "yarn.lock",
+  ".DS_Store",
+]);
+
+const SKIP_BINARY_EXTS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".ico",
+  ".pdf",
+  ".zip",
+  ".tar",
+  ".gz",
+  ".jar",
+  ".class",
+  ".wasm",
+  ".so",
+  ".dylib",
+  ".exe",
+  ".woff",
+  ".woff2",
+  ".ttf",
+]);
+
+const MAX_WALK_FILES = 4000;
+const FILE_CACHE_TTL_MS = 15_000;
+
+let workspaceFileCache: {
+  key: string;
+  ts: number;
+  files: string[];
+  truncated: boolean;
+} | null = null;
+
+export function searchWorkspaceFiles(
+  baseCwd: string,
+  projectPaths: readonly string[],
+  query?: string,
+  limit = 40,
+): WorkspaceFilesResponse {
+  const safeLimit = Math.max(1, Math.min(Math.floor(limit) || 40, 200));
+  const resolvedBase = path.resolve(baseCwd);
+  const cacheKey = `${resolvedBase}::${projectPaths.join("|")}`;
+  const now = Date.now();
+
+  let allFiles: string[];
+  let truncated = false;
+
+  if (
+    workspaceFileCache &&
+    workspaceFileCache.key === cacheKey &&
+    now - workspaceFileCache.ts < FILE_CACHE_TTL_MS
+  ) {
+    allFiles = workspaceFileCache.files;
+    truncated = workspaceFileCache.truncated;
+  } else {
+    allFiles = [];
+    const seen = new Set<string>();
+    const roots = projectPaths.length > 0 ? projectPaths : [resolvedBase];
+
+    const walk = (dir: string) => {
+      if (allFiles.length >= MAX_WALK_FILES) {
+        truncated = true;
+        return;
+      }
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (allFiles.length >= MAX_WALK_FILES) {
+          truncated = true;
+          return;
+        }
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) {
+          if (SKIP_FILE_DIRS.has(entry.name)) continue;
+          walk(path.join(dir, entry.name));
+        } else if (entry.isFile()) {
+          if (SKIP_FILENAMES.has(entry.name)) continue;
+          const ext = path.extname(entry.name).toLowerCase();
+          if (SKIP_BINARY_EXTS.has(ext)) continue;
+          const fullPath = path.join(dir, entry.name);
+          const rel = path
+            .relative(resolvedBase, fullPath)
+            .split(path.sep)
+            .join("/");
+          if (!rel || rel.startsWith("..") || seen.has(rel)) continue;
+          seen.add(rel);
+          allFiles.push(rel);
+        }
+      }
+    };
+
+    for (const root of roots) {
+      if (fs.existsSync(root) && fs.statSync(root).isDirectory()) {
+        walk(path.resolve(root));
+      }
+    }
+    workspaceFileCache = { key: cacheKey, ts: now, files: allFiles, truncated };
+  }
+
+  const cleanQ = query?.trim().toLowerCase() ?? "";
+  if (!cleanQ) {
+    return {
+      files: allFiles.slice(0, safeLimit),
+      truncated: truncated || allFiles.length > safeLimit,
+    };
+  }
+
+  const matched: string[] = [];
+  for (const file of allFiles) {
+    if (file.toLowerCase().includes(cleanQ)) {
+      matched.push(file);
+      if (matched.length >= safeLimit) break;
+    }
+  }
+  return {
+    files: matched,
+    truncated: truncated || matched.length >= safeLimit,
+  };
+}
+
+export function listWorkspaceFiles(
+  query?: string,
+  limit = 40,
+): WorkspaceFilesResponse {
+  return searchWorkspaceFiles(
+    getWorkspaceCwd(),
+    getWorkspaceProjectPaths(),
+    query,
+    limit,
+  );
 }
 
 export async function deleteSession(sessionId: string): Promise<boolean> {

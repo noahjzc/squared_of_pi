@@ -46,6 +46,21 @@ export interface WorkspaceChildrenResponse {
   children: DirectoryChild[];
 }
 
+export interface WorkspaceFilesResponse {
+  files: string[];
+  truncated: boolean;
+}
+
+export interface RenameSessionRequest {
+  name: string;
+}
+
+export interface ChatImageAttachment {
+  data: string;
+  mimeType: string;
+  name?: string;
+}
+
 export type GitDiffFileStatus =
   | "modified"
   | "added"
@@ -195,6 +210,7 @@ export interface SessionRunSummary {
 export interface ActiveRunSnapshot {
   runId: string;
   userPrompt: string;
+  userImages?: ChatImageAttachment[];
   assistant: ChatMessage;
   phase?: ChatStreamPhase;
   detail?: string;
@@ -254,6 +270,7 @@ export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  images?: ChatImageAttachment[];
   thinking?: string;
   tools?: ChatToolActivity[];
   error?: string;
@@ -281,6 +298,7 @@ export interface CompactResponse {
 export interface ChatRequest {
   sessionId?: string;
   prompt: string;
+  images?: ChatImageAttachment[];
 }
 
 export type ChatStreamPhase =
@@ -296,6 +314,7 @@ export type ChatStreamEvent =
       type: "run_snapshot";
       runId: string;
       userPrompt: string;
+      userImages?: ChatImageAttachment[];
       assistant: ChatMessage;
       phase?: ChatStreamPhase;
       detail?: string;

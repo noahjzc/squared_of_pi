@@ -1,6 +1,7 @@
 import { Button } from "@base-ui/react/button";
 import { CompactionBanner } from "@/components/compaction-banner";
 import {
+  applyThemeToDocument,
   type DisplaySettings,
   DisplaySettingsControl,
   getChatContainerMaxWidth,
@@ -46,9 +47,11 @@ import {
   fetchSessionDetail,
   fetchSessions,
   fetchSwarms,
+  fetchWorkspaceFiles,
   fetchWorkspaceSkills,
   killBackgroundTask,
   navigateSessionTreeById,
+  renameSessionById,
   revertGitFile,
   updateMcpServer,
   updateModel,
@@ -63,6 +66,7 @@ import {
 import { cn } from "@/lib/utils";
 import type {
   BackgroundTaskSummary,
+  ChatImageAttachment,
   ChatMessage,
   ChatStreamPhase,
   CompactionSummaryInfo,
@@ -79,16 +83,28 @@ import type {
 } from "@squared-of-pi/shared";
 import {
   ArrowUp,
+  FileCode2,
   GitCompareArrows,
   GitFork,
   Loader2,
   Minimize2,
   Network,
+  PanelLeftOpen,
+  Paperclip,
   Play,
   Square,
   Terminal,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ClipboardEvent,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 function formatCompactTokens(n: number | null): string {
   if (n === null) return "—";
@@ -114,9 +130,83 @@ function formatStreamPhase(
   }
 }
 
+const SIDEBAR_STORAGE_KEY = "squared_of_pi:sidebar_open";
+const MAX_PASTED_IMAGES = 4;
+const MAX_IMAGE_FILE_BYTES = 4 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+interface SlashCommandItem {
+  cmd: string;
+  label: string;
+  description: string;
+}
+
+const SLASH_COMMANDS: readonly SlashCommandItem[] = [
+  { cmd: "/new", label: "/new", description: "新建一个空白会话" },
+  { cmd: "/compact", label: "/compact", description: "压缩当前会话上下文" },
+  { cmd: "/swarm", label: "/swarm", description: "打开右侧蜂群协作面板" },
+  { cmd: "/diff", label: "/diff", description: "打开右侧实时 Git Diff 面板" },
+  { cmd: "/tasks", label: "/tasks", description: "打开右侧后台任务面板" },
+  { cmd: "/tree", label: "/tree", description: "打开右侧会话分支树面板" },
+  { cmd: "/clear", label: "/clear", description: "清空当前输入框与附件" },
+];
+
+function loadSidebarOpen(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (raw === null) return true;
+    return raw !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function readFileAsBase64(file: File): Promise<ChatImageAttachment> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = result.indexOf(",");
+      const data = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
+      if (!data) {
+        reject(new Error("读取图片失败"));
+        return;
+      }
+      resolve({
+        data,
+        mimeType: file.type || "image/png",
+        name: file.name || "pasted-image.png",
+      });
+    };
+    reader.onerror = () => reject(new Error("读取图片失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function extractTrailingAtQuery(
+  text: string,
+): { start: number; query: string } | null {
+  const match = /(?:^|\s)@([^\s@]*)$/.exec(text);
+  if (!match) return null;
+  const full = match[0];
+  const atOffset = full.lastIndexOf("@");
+  return {
+    start: match.index + atOffset,
+    query: match[1] ?? "",
+  };
+}
+
 export function App() {
   const [displaySettings, setDisplaySettings] = useState<DisplaySettings>(() =>
     loadDisplaySettings(),
+  );
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    loadSidebarOpen(),
   );
   const [inspector, setInspector] = useState<InspectorState>(() =>
     loadInspectorState(),
@@ -142,6 +232,16 @@ export function App() {
   const [isCompacting, setIsCompacting] = useState(false);
 
   const [input, setInput] = useState("");
+  const [attachedImages, setAttachedImages] = useState<ChatImageAttachment[]>(
+    [],
+  );
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [atFiles, setAtFiles] = useState<string[]>([]);
+  const [atIndex, setAtIndex] = useState(0);
+  const [atMenuDismissed, setAtMenuDismissed] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamPhase, setStreamPhase] = useState<{
     phase: ChatStreamPhase;
@@ -279,6 +379,7 @@ export function App() {
                 id: `run-${event.runId}-user`,
                 role: "user",
                 content: event.userPrompt,
+                ...(event.userImages ? { images: event.userImages } : {}),
               };
               setMessages([
                 ...committedMessagesRef.current,
@@ -449,6 +550,9 @@ export function App() {
             id: `run-${detail.activeRun.runId}-user`,
             role: "user",
             content: detail.activeRun.userPrompt,
+            ...(detail.activeRun.userImages
+              ? { images: detail.activeRun.userImages }
+              : {}),
           };
           setMessages([
             ...detail.messages,
@@ -785,13 +889,148 @@ export function App() {
     }
   };
 
+  const handleRenameSession = async (id: string, nextName: string) => {
+    const updated = await renameSessionById(id, nextName);
+    setSessions((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, title: updated.title } : s)),
+    );
+  };
+
+  const handleToggleSidebar = () => {
+    setSidebarOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  // Apply theme mode on mount & whenever theme changes
+  useEffect(() => {
+    applyThemeToDocument(displaySettings.theme);
+    if (displaySettings.theme !== "system") return;
+    const mq = window.matchMedia?.("(prefers-color-scheme: light)");
+    if (!mq) return;
+    const handler = () => applyThemeToDocument("system");
+    mq.addEventListener("change", handler);
+    return () => mq.removeEventListener("change", handler);
+  }, [displaySettings.theme]);
+
+  // Slash command matching when input starts with "/"
+  const filteredSlashCommands = useMemo(() => {
+    const trimmed = input.trimStart();
+    if (!trimmed.startsWith("/") || trimmed.includes(" ") || trimmed.includes("\n")) {
+      return [];
+    }
+    const q = trimmed.toLowerCase();
+    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(q));
+  }, [input]);
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [filteredSlashCommands.length]);
+
+  // @ file mention matching + debounced fetch
+  const trailingAt = useMemo(
+    () => (atMenuDismissed ? null : extractTrailingAtQuery(input)),
+    [input, atMenuDismissed],
+  );
+
+  useEffect(() => {
+    setAtMenuDismissed(false);
+  }, [input]);
+
+  useEffect(() => {
+    if (!trailingAt) {
+      setAtFiles([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void fetchWorkspaceFiles(trailingAt.query, 20)
+        .then((res) => {
+          if (!cancelled) {
+            setAtFiles(res.files);
+            setAtIndex(0);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setAtFiles([]);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [trailingAt]);
+
+  const handleAddImageFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    const next: ChatImageAttachment[] = [];
+    setAttachmentNotice(null);
+
+    for (const file of list) {
+      if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+        setAttachmentNotice("仅支持 PNG / JPEG / WebP / GIF 图片");
+        continue;
+      }
+      if (file.size > MAX_IMAGE_FILE_BYTES) {
+        setAttachmentNotice("单张图片大小不能超过 4MB");
+        continue;
+      }
+      if (attachedImages.length + next.length >= MAX_PASTED_IMAGES) {
+        setAttachmentNotice(`最多附加 ${MAX_PASTED_IMAGES} 张图片`);
+        break;
+      }
+      try {
+        const attachment = await readFileAsBase64(file);
+        next.push(attachment);
+      } catch {
+        setAttachmentNotice("读取图片失败");
+      }
+    }
+
+    if (next.length > 0) {
+      setAttachedImages((prev) =>
+        [...prev, ...next].slice(0, MAX_PASTED_IMAGES),
+      );
+    }
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imageFiles: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) imageFiles.push(file);
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      void handleAddImageFiles(imageFiles);
+    }
+  };
+
   const handleSubmit = async (overridePrompt?: string) => {
-    const prompt = (overridePrompt ?? input).trim();
-    if (!prompt || isStreaming || isCompacting) return;
+    const rawPrompt = (overridePrompt ?? input).trim();
+    const imagesToSend =
+      overridePrompt === undefined ? attachedImages : [];
+
+    if (!rawPrompt && imagesToSend.length === 0) return;
+    if (isStreaming || isCompacting) return;
+
+    const prompt = rawPrompt || "请查看图片";
 
     setCompactNotice(null);
+    setAttachmentNotice(null);
     if (overridePrompt === undefined) {
       setInput("");
+      setAttachedImages([]);
     }
 
     const baseMessages = activeSessionId ? messages : [];
@@ -801,6 +1040,7 @@ export function App() {
       id: tempUserId,
       role: "user",
       content: prompt,
+      ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
     };
     const optimisticAssistant: ChatMessage = {
       id: tempAssistantId,
@@ -819,6 +1059,7 @@ export function App() {
       const started = await startChatRun({
         sessionId: activeSessionId ?? undefined,
         prompt,
+        ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
       });
 
       const sessionId = started.session.id;
@@ -891,20 +1132,125 @@ export function App() {
       : backgroundTasks
   ).filter((t) => t.status === "running").length;
 
+  const handleExecuteSlashCommand = (cmd: string) => {
+    setInput("");
+    switch (cmd) {
+      case "/new":
+        void handleCreateSession();
+        break;
+      case "/compact":
+        void handleCompact();
+        break;
+      case "/swarm":
+        handleToggleInspectorTab("swarm");
+        break;
+      case "/diff":
+        handleToggleInspectorTab("diff");
+        break;
+      case "/tasks":
+        handleToggleInspectorTab("tasks");
+        break;
+      case "/tree":
+        handleToggleInspectorTab("tree");
+        break;
+      case "/clear":
+        setAttachedImages([]);
+        setAttachmentNotice(null);
+        break;
+    }
+  };
+
+  const handleSelectAtFile = (filePath: string) => {
+    if (!trailingAt) return;
+    const next = `${input.slice(0, trailingAt.start)}@${filePath} `;
+    setInput(next);
+    setAtFiles([]);
+  };
+
+  const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (filteredSlashCommands.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSlashIndex((i) => (i + 1) % filteredSlashCommands.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSlashIndex(
+          (i) =>
+            (i - 1 + filteredSlashCommands.length) %
+            filteredSlashCommands.length,
+        );
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        const chosen = filteredSlashCommands[slashIndex];
+        if (chosen) handleExecuteSlashCommand(chosen.cmd);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setInput("");
+        return;
+      }
+    }
+
+    if (trailingAt && atFiles.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setAtIndex((i) => (i + 1) % atFiles.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setAtIndex((i) => (i - 1 + atFiles.length) % atFiles.length);
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        const chosen = atFiles[atIndex];
+        if (chosen) handleSelectAtFile(chosen);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setAtMenuDismissed(true);
+        setAtFiles([]);
+        return;
+      }
+    }
+  };
+
   return (
     <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
-      <SessionSidebar
-        sessions={sessions}
-        activeSessionId={activeSessionId}
-        unreadResults={unreadResults}
-        onCreate={() => void handleCreateSession()}
-        onSelect={(id) => void handleSelectSession(id)}
-        onDelete={(id) => void handleDeleteSession(id)}
-      />
+      {sidebarOpen && (
+        <SessionSidebar
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          unreadResults={unreadResults}
+          onCreate={() => void handleCreateSession()}
+          onSelect={(id) => void handleSelectSession(id)}
+          onDelete={(id) => void handleDeleteSession(id)}
+          onRename={handleRenameSession}
+          onCollapse={handleToggleSidebar}
+        />
+      )}
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-zinc-800/80 px-3">
           <div className="flex shrink-0 items-center gap-1.5">
+            {!sidebarOpen && (
+              <button
+                type="button"
+                onClick={handleToggleSidebar}
+                aria-label="展开侧边栏"
+                title="展开侧边栏"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-800 bg-zinc-900 text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+            )}
             {health?.cwd && (
               <WorkspacePicker
                 cwd={health.cwd}
@@ -1173,6 +1519,19 @@ export function App() {
                         <ToolActivityGroup tools={msg.tools} />
                       )}
 
+                      {msg.images && msg.images.length > 0 && (
+                        <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
+                          {msg.images.map((img, imgIdx) => (
+                            <img
+                              key={imgIdx}
+                              src={`data:${img.mimeType};base64,${img.data}`}
+                              alt={img.name ?? `image-${imgIdx + 1}`}
+                              className="max-h-36 max-w-48 rounded-lg border border-zinc-700/80 object-cover"
+                            />
+                          ))}
+                        </div>
+                      )}
+
                       {(msg.content || msg.role === "user") && (
                         <MessageContent
                           markdown={msg.role === "assistant"}
@@ -1218,40 +1577,171 @@ export function App() {
         </ChatContainerRoot>
 
         <footer className="shrink-0 border-t border-zinc-800/80 px-4 py-3">
-          <div className="mx-auto w-full" style={{ maxWidth: chatMaxWidth }}>
+          <div
+            className="relative mx-auto w-full"
+            style={{ maxWidth: chatMaxWidth }}
+          >
+            {/* / Slash Command Popover */}
+            {filteredSlashCommands.length > 0 && (
+              <div className="absolute bottom-full left-0 z-30 mb-2 w-72 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 p-1 shadow-2xl">
+                <div className="px-2 py-1 text-[10px] font-medium text-zinc-500">
+                  快捷命令（↑↓ 选择，Enter 执行）
+                </div>
+                {filteredSlashCommands.map((item, idx) => (
+                  <button
+                    key={item.cmd}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleExecuteSlashCommand(item.cmd);
+                    }}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition",
+                      idx === slashIndex
+                        ? "bg-zinc-800 text-zinc-100"
+                        : "text-zinc-300 hover:bg-zinc-800/60",
+                    )}
+                  >
+                    <span className="font-mono font-medium text-sky-400">
+                      {item.label}
+                    </span>
+                    <span className="truncate text-[11px] text-zinc-400">
+                      {item.description}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* @ File Mention Autocomplete Popover */}
+            {trailingAt && atFiles.length > 0 && filteredSlashCommands.length === 0 && (
+              <div className="absolute bottom-full left-0 z-30 mb-2 max-h-60 w-full max-w-lg overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-900 p-1 shadow-2xl">
+                <div className="px-2 py-1 text-[10px] font-medium text-zinc-500">
+                  引用工作区文件（↑↓ 选择，Enter 插入）
+                </div>
+                {atFiles.map((file, idx) => (
+                  <button
+                    key={file}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelectAtFile(file);
+                    }}
+                    className={cn(
+                      "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs transition",
+                      idx === atIndex
+                        ? "bg-zinc-800 text-zinc-100"
+                        : "text-zinc-300 hover:bg-zinc-800/60",
+                    )}
+                  >
+                    <FileCode2 className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                    <span className="truncate">{file}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) {
+                  void handleAddImageFiles(e.target.files);
+                }
+                e.target.value = "";
+              }}
+            />
+
             <PromptInput
               value={input}
               onValueChange={setInput}
               isLoading={isStreaming || isCompacting}
               onSubmit={() => void handleSubmit()}
             >
-              <PromptInputTextarea placeholder="向 Pi 提问或让它查看当前目录..." />
+              {attachedImages.length > 0 && (
+                <div className="mb-1.5 flex flex-wrap items-center gap-2 px-2 pt-1">
+                  {attachedImages.map((img, idx) => (
+                    <div
+                      key={idx}
+                      className="group relative h-14 w-14 overflow-hidden rounded-lg border border-zinc-700 bg-zinc-950"
+                    >
+                      <img
+                        src={`data:${img.mimeType};base64,${img.data}`}
+                        alt={img.name ?? `attachment-${idx + 1}`}
+                        className="h-full w-full object-cover"
+                      />
+                      <button
+                        type="button"
+                        aria-label="移除图片"
+                        onClick={() =>
+                          setAttachedImages((prev) =>
+                            prev.filter((_, i) => i !== idx),
+                          )
+                        }
+                        className="absolute right-0.5 top-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-zinc-950/85 text-zinc-200 transition hover:bg-rose-600"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {attachmentNotice && (
+                <div className="px-2 pb-1 text-[11px] text-amber-400">
+                  {attachmentNotice}
+                </div>
+              )}
+
+              <PromptInputTextarea
+                placeholder="向 Pi 提问（输入 / 使用命令，@ 引用文件，Cmd+V 粘贴截图）..."
+                onKeyDown={handleTextareaKeyDown}
+                onPaste={handlePaste}
+              />
               <PromptInputActions>
                 <span className="text-[11px] text-zinc-500">
                   {isCompacting
                     ? "正在压缩上下文..."
                     : isStreaming
                       ? formatStreamPhase(streamPhase)
-                      : "Enter 发送 · Shift+Enter 换行"}
+                      : "Enter 发送 · Shift+Enter 换行 · / 命令 · @ 文件"}
                 </span>
-                {isStreaming ? (
-                  <Button
-                    onClick={handleStop}
-                    aria-label="停止生成"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-rose-600 text-white transition hover:bg-rose-500"
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isStreaming || isCompacting}
+                    onClick={() => fileInputRef.current?.click()}
+                    aria-label="上传图片"
+                    title="上传或粘贴图片（PNG/JPEG/WebP/GIF）"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-zinc-800 bg-zinc-950 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
                   >
-                    <Square className="h-3.5 w-3.5 fill-current" />
-                  </Button>
-                ) : (
-                  <Button
-                    onClick={() => void handleSubmit()}
-                    disabled={!input.trim() || isCompacting}
-                    aria-label="发送消息"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-zinc-100 text-zinc-900 transition hover:bg-zinc-200 disabled:opacity-40"
-                  >
-                    <ArrowUp className="h-4 w-4" />
-                  </Button>
-                )}
+                    <Paperclip className="h-3.5 w-3.5" />
+                  </button>
+                  {isStreaming ? (
+                    <Button
+                      onClick={handleStop}
+                      aria-label="停止生成"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-rose-600 text-white transition hover:bg-rose-500"
+                    >
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    </Button>
+                  ) : (
+                    <Button
+                      onClick={() => void handleSubmit()}
+                      disabled={
+                        (!input.trim() && attachedImages.length === 0) ||
+                        isCompacting
+                      }
+                      aria-label="发送消息"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-zinc-100 text-zinc-900 transition hover:bg-zinc-200 disabled:opacity-40"
+                    >
+                      <ArrowUp className="h-4 w-4" />
+                    </Button>
+                  )}
+                </div>
               </PromptInputActions>
             </PromptInput>
           </div>
