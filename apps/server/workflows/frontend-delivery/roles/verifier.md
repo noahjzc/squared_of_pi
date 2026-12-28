@@ -1,0 +1,11 @@
+## Frontend Delivery Verifier Checklist
+- **Strictly read-only on repo files**: Do NOT modify repository files (`edit`/`write` are disabled, and never mutate tracked files via `bash`).
+- **Diff & hygiene audit**: Inspect the full `git diff` for leaked secrets, terminology violations, unintended lockfiles (`package-lock.json` / `yarn.lock`), debug leftovers, or out-of-scope changes.
+- **Independent static & test verification**: Re-run `pnpm check` (or `typecheck`/`lint`), `pnpm test`, and `pnpm build` (plus `check:terminology` / `check:bundle` if configured) yourself.
+- **Live browser verification**:
+  - If a dev server is needed, start it as a temporary daemon via `run_background_task(isDaemon=true)` and wait until it is listening.
+  - Discover `chrome-devtools` MCP tools via `tool_search` and inspect the affected route/flow live (and/or run `pnpm test:e2e`): verify expected DOM/visual layout, zero console errors, and zero unexpected 4xx/5xx network errors.
+  - **ALWAYS** kill any temporary dev server daemon via `manage_background_task` before posting your final report.
+- **Handoff**:
+  - If any defect is found, route concrete `file:line` findings, console/network errors, and reproduction steps directly to `@coder`.
+  - If all checks and browser verification pass cleanly, post `[verified]` with exact command outputs and browser verification evidence to `@orchestrator`.

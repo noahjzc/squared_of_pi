@@ -144,7 +144,7 @@ describe("Subagents: role tool isolation, guardrails, wakeup, and cascade delete
         /depth limit/,
       );
 
-      // Verifier: read + bash + repo_map, strictly NO edit/write/spawn_subagent
+      // Verifier: read + bash + repo_map + background tasks + MCP tool_search, strictly NO edit/write/spawn_subagent
       const verifierRes = await subagentManager.spawnSubagent(parentId, {
         role: "verifier",
         title: "Independent verifier",
@@ -159,6 +159,9 @@ describe("Subagents: role tool isolation, guardrails, wakeup, and cascade delete
       assert.equal(verifierTools.has("read"), true);
       assert.equal(verifierTools.has("bash"), true);
       assert.equal(verifierTools.has("repo_map"), true);
+      assert.equal(verifierTools.has("run_background_task"), true);
+      assert.equal(verifierTools.has("manage_background_task"), true);
+      assert.equal(verifierTools.has("tool_search"), true);
       assert.equal(verifierTools.has("edit"), false);
       assert.equal(verifierTools.has("write"), false);
       assert.equal(verifierTools.has("spawn_subagent"), false);

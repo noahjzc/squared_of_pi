@@ -69,10 +69,10 @@ export function getRoleToolPolicy(
 
   if (role === "verifier") {
     return {
-      tools: ["read", "bash", "grep", "find", "ls", ...customToolNames],
+      tools: undefined,
       excludeTools: ["edit", "write", ...noSubagentTools],
-      enableMcp: false,
-      includeBackgroundTaskTools: false,
+      enableMcp: true,
+      includeBackgroundTaskTools: true,
     };
   }
 

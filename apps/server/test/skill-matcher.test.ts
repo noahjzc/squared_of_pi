@@ -140,4 +140,149 @@ describe("detectWorkspaceStack & matchWorkspaceSkills", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("detects frontend crm-ui/finance-ui stack tags and maps them to real skill names", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skill-matcher-fe-"));
+    try {
+      fs.writeFileSync(
+        path.join(tmp, "package.json"),
+        JSON.stringify(
+          {
+            name: "crm-ui-fixture",
+            dependencies: {
+              react: "^19.0.0",
+              "react-dom": "^19.0.0",
+              tailwindcss: "^4.0.0",
+              "@base-ui/react": "^1.0.0",
+              "react-hook-form": "^7.54.0",
+              "@ahoo-wang/wow-client": "^1.0.0",
+              "@ahoo-wang/wow-view-engine": "^1.0.0",
+              "@ahoo-wang/fetcher": "^1.0.0",
+              "@ahoo-wang/fetcher-react": "^1.0.0",
+              "@ahoo-wang/fetcher-decorator": "^1.0.0",
+              "@ahoo-wang/fetcher-eventbus": "^1.0.0",
+              "@ahoo-wang/fetcher-storage": "^1.0.0",
+              "@ahoo-wang/fetcher-eventstream": "^1.0.0",
+              "@ahoo-wang/fetcher-openai": "^1.0.0",
+              "@ahoo-wang/fetcher-openapi": "^1.0.0",
+              "@linyi/saas-auth-cosec-fetcher": "^1.0.0",
+            },
+            devDependencies: {
+              vite: "^6.0.0",
+            },
+          },
+          null,
+          2,
+        ),
+      );
+
+      const stack = detectWorkspaceStack(tmp);
+      for (const expected of [
+        "react",
+        "tailwindcss",
+        "base-ui",
+        "react-hook-form",
+        "vite",
+        "wow-client",
+        "wow-view-engine",
+        "fetcher",
+        "fetcher-react",
+        "fetcher-decorator",
+        "fetcher-eventbus",
+        "fetcher-storage",
+        "fetcher-eventstream",
+        "fetcher-openai",
+        "fetcher-openapi",
+        "cosec-fetcher",
+      ]) {
+        assert.ok(stack.includes(expected), `missing ${expected} in ${stack}`);
+      }
+
+      const expectedSkills = [
+        "vercel-react-best-practices",
+        "vercel-composition-patterns",
+        "ui-ux-pro-max",
+        "frontend-design",
+        "web-design-guidelines",
+        "dynamic-form-usage",
+        "chrome-devtools",
+        "wow-client",
+        "wow-view-definition",
+        "wow-view-host",
+        "fetcher-integration",
+        "fetcher-react-hooks",
+        "fetcher-decorator-service",
+        "fetcher-eventbus",
+        "fetcher-storage",
+        "fetcher-llm-streaming",
+        "fetcher-openai-client",
+        "fetcher-openapi-types",
+        "cosec-client",
+      ];
+
+      const discovered = [
+        ...expectedSkills.map((name) => ({
+          name,
+          description: name,
+          filePath: `/home/user/.gemini/config/plugins/ahoo-skills/skills/${name}/SKILL.md`,
+        })),
+        {
+          name: "cosky-integration",
+          description: "CoSky",
+          filePath: "/home/user/.gemini/config/plugins/ahoo-skills/skills/cosky-integration/SKILL.md",
+        },
+        {
+          name: "linyi-frontend-memory",
+          description: "Unmapped plugin skill",
+          filePath: "/home/user/.gemini/config/plugins/migrated-settings/skills/linyi-frontend-memory/SKILL.md",
+        },
+      ];
+
+      const res = matchWorkspaceSkills(tmp, discovered);
+      for (const name of expectedSkills) {
+        assert.equal(
+          res.skills.find((s) => s.name === name)?.enabled,
+          true,
+          `expected ${name} to be auto-enabled`,
+        );
+      }
+      assert.equal(
+        res.skills.find((s) => s.name === "cosky-integration")?.enabled,
+        false,
+        "unrelated plugin skill should stay disabled",
+      );
+      assert.equal(
+        res.skills.find((s) => s.name === "linyi-frontend-memory")?.enabled,
+        false,
+        "unmapped plugin skill should NOT be treated as project-local",
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("detects cosky from JVM build files and maps to cosky-integration", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skill-matcher-cosky-"));
+    try {
+      fs.writeFileSync(
+        path.join(tmp, "build.gradle.kts"),
+        'dependencies { implementation("me.ahoo.cosky:cosky-spring-cloud-starter-discovery:3.0.0") }\n',
+      );
+      const stack = detectWorkspaceStack(tmp);
+      assert.ok(stack.includes("cosky"), `expected cosky in ${stack}`);
+      const res = matchWorkspaceSkills(tmp, [
+        {
+          name: "cosky-integration",
+          description: "CoSky",
+          filePath: "/s/cosky-integration/SKILL.md",
+        },
+      ]);
+      assert.equal(
+        res.skills.find((s) => s.name === "cosky-integration")?.enabled,
+        true,
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

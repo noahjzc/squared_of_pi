@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   type AgentSession,
@@ -499,16 +500,61 @@ async function disposeCachedSessions(): Promise<void> {
   loggedInitOnce = false;
 }
 
-function collectProjectSkillDirs(projectPaths: readonly string[]): string[] {
-  const dirs = [getBuiltinSkillsDir()];
+export function collectAdditionalSkillDirs(
+  projectPaths: readonly string[],
+): string[] {
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const addIfDir = (candidate: string) => {
+    const resolved = path.resolve(candidate);
+    if (seen.has(resolved)) return;
+    try {
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+        seen.add(resolved);
+        dirs.push(resolved);
+      }
+    } catch {
+      // ignore unreadable directory
+    }
+  };
+
+  // 1. Built-in server skills
+  addIfDir(getBuiltinSkillsDir());
+
+  // 2. Project-local .pi/skills and .agents/skills
   for (const projectPath of projectPaths) {
     for (const rel of [".pi/skills", ".agents/skills"]) {
-      const candidate = path.join(projectPath, rel);
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
-        dirs.push(candidate);
-      }
+      addIfDir(path.join(projectPath, rel));
     }
   }
+
+  // 3. Installed plugin skill dirs under ~/.gemini/config/plugins/<plugin>/skills
+  const pluginsRoot = path.join(os.homedir(), ".gemini", "config", "plugins");
+  try {
+    if (fs.existsSync(pluginsRoot) && fs.statSync(pluginsRoot).isDirectory()) {
+      const entries = fs
+        .readdirSync(pluginsRoot, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        addIfDir(path.join(pluginsRoot, entry.name, "skills"));
+      }
+    }
+  } catch {
+    // ignore unreadable plugins dir
+  }
+
+  // 4. Optional PI_EXTRA_SKILL_DIRS env var (split by path.delimiter or comma)
+  const extraRaw = process.env.PI_EXTRA_SKILL_DIRS?.trim();
+  if (extraRaw) {
+    const splitRegex = new RegExp(`[${path.delimiter},]+`);
+    for (const rawEntry of extraRaw.split(splitRegex)) {
+      const trimmed = rawEntry.trim();
+      if (!trimmed) continue;
+      addIfDir(expandHomeDir(trimmed));
+    }
+  }
+
   return dirs;
 }
 
@@ -519,7 +565,7 @@ async function discoverSkillsForWorkspace(
   const loader = new DefaultResourceLoader({
     cwd,
     agentDir: getAgentDir(),
-    additionalSkillPaths: collectProjectSkillDirs(projectPaths),
+    additionalSkillPaths: collectAdditionalSkillDirs(projectPaths),
     noExtensions: true,
     noPromptTemplates: true,
     noThemes: true,
@@ -765,7 +811,7 @@ async function createServerResourceLoader(
   const loader = new DefaultResourceLoader({
     cwd,
     agentDir: getAgentDir(),
-    additionalSkillPaths: collectProjectSkillDirs(projectPaths),
+    additionalSkillPaths: collectAdditionalSkillDirs(projectPaths),
     skillsOverride: ({ skills, diagnostics }) => {
       const matched = matchWorkspaceSkills(
         projectPaths,

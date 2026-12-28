@@ -15,17 +15,28 @@ export interface DiscoveredSkillInput {
 export const STACK_TO_SKILLS: Record<string, readonly string[]> = {
   react: ["vercel-react-best-practices", "vercel-composition-patterns"],
   antd: ["antd", "ant-design"],
-  tailwindcss: ["ui-ux-pro-max"],
+  tailwindcss: ["ui-ux-pro-max", "frontend-design", "web-design-guidelines"],
+  "base-ui": ["frontend-design", "web-design-guidelines"],
+  "react-hook-form": ["dynamic-form-usage"],
   next: ["vercel-react-best-practices", "vercel-react-view-transitions"],
+  vite: ["chrome-devtools"],
   "wow-client": ["wow-client"],
-  "wow-view-engine": ["wow-view-engine"],
-  fetcher: ["fetcher"],
-  "cosec-fetcher": ["cosec-fetcher"],
+  "wow-view-engine": ["wow-view-definition", "wow-view-host"],
+  fetcher: ["fetcher-integration"],
+  "fetcher-react": ["fetcher-react-hooks"],
+  "fetcher-decorator": ["fetcher-decorator-service"],
+  "fetcher-eventbus": ["fetcher-eventbus"],
+  "fetcher-storage": ["fetcher-storage"],
+  "fetcher-eventstream": ["fetcher-llm-streaming"],
+  "fetcher-openai": ["fetcher-openai-client"],
+  "fetcher-openapi": ["fetcher-openapi-types"],
+  "cosec-fetcher": ["cosec-client"],
   playwright: ["webapp-testing"],
   vercel: ["deploy-to-vercel", "vercel-cli-with-tokens"],
   wow: ["wow-develop"],
   cosec: ["cosec-integration"],
   cosid: ["cosid-spring-boot"],
+  cosky: ["cosky-integration"],
   cocache: ["cocache-develop"],
   simba: ["simba"],
   coapi: ["coapi-developer"],
@@ -120,11 +131,27 @@ function scanPackageJsons(cwd: string, tags: Set<string>): void {
   if (hasDep("tailwindcss") || hasDepPrefix("@tailwindcss/")) {
     tags.add("tailwindcss");
   }
+  if (hasDep("@base-ui/react")) tags.add("base-ui");
+  if (hasDep("react-hook-form")) tags.add("react-hook-form");
   if (hasDep("next")) tags.add("next");
+  if (hasDep("vite") || hasDep("@vitejs/plugin-react")) tags.add("vite");
   if (hasDep("@ahoo-wang/wow-client")) tags.add("wow-client");
   if (hasDep("@ahoo-wang/wow-view-engine")) tags.add("wow-view-engine");
   if (hasDep("@ahoo-wang/fetcher")) tags.add("fetcher");
-  if (hasDep("@ahoo-wang/cosec-fetcher")) tags.add("cosec-fetcher");
+  if (hasDep("@ahoo-wang/fetcher-react")) tags.add("fetcher-react");
+  if (hasDep("@ahoo-wang/fetcher-decorator")) tags.add("fetcher-decorator");
+  if (hasDep("@ahoo-wang/fetcher-eventbus")) tags.add("fetcher-eventbus");
+  if (hasDep("@ahoo-wang/fetcher-storage")) tags.add("fetcher-storage");
+  if (hasDep("@ahoo-wang/fetcher-eventstream")) tags.add("fetcher-eventstream");
+  if (hasDep("@ahoo-wang/fetcher-openai")) tags.add("fetcher-openai");
+  if (hasDep("@ahoo-wang/fetcher-openapi")) tags.add("fetcher-openapi");
+  if (
+    hasDep("@ahoo-wang/cosec-fetcher") ||
+    hasDep("@ahoo-wang/cosec-react") ||
+    hasDep("@linyi/saas-auth-cosec-fetcher")
+  ) {
+    tags.add("cosec-fetcher");
+  }
   if (hasDep("playwright") || hasDep("@playwright/test")) {
     tags.add("playwright");
   }
@@ -166,6 +193,9 @@ function scanJvmBuildFiles(cwd: string, tags: Set<string>): void {
   }
   if (lower.includes("me.ahoo.cosid") || /\bcosid-[a-z0-9-]+/.test(lower)) {
     tags.add("cosid");
+  }
+  if (lower.includes("me.ahoo.cosky") || /\bcosky-[a-z0-9-]+/.test(lower)) {
+    tags.add("cosky");
   }
   if (lower.includes("me.ahoo.cocache") || /\bcocache-[a-z0-9-]+/.test(lower)) {
     tags.add("cocache");

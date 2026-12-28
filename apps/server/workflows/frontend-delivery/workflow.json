@@ -1,0 +1,43 @@
+{
+  "id": "frontend-delivery",
+  "name": "前端交付流水线",
+  "description": "面向 React/Vite/Tailwind/Wow 前端仓库的端到端交付流水线：需求范围 → 实现与契约同步 → 静态与单测门禁 → 浏览器实测验收 → PR → CI → 人工审批合并。",
+  "defaultApprovalStage": "APPROVE_MERGE",
+  "stages": [
+    {
+      "id": "SPEC",
+      "label": "需求与范围",
+      "description": "确认需求边界、项目脚本、目标分支状态与验收标准"
+    },
+    {
+      "id": "IMPLEMENT",
+      "label": "实现与契约同步",
+      "description": "由 coder 在特性分支实现功能、同步后端描述符/契约并补充单测"
+    },
+    {
+      "id": "QUALITY_GATES",
+      "label": "静态与单测门禁",
+      "description": "确认类型检查、Lint、构建、单元测试及项目专属门禁全部通过"
+    },
+    {
+      "id": "BROWSER_VERIFY",
+      "label": "浏览器实测验收",
+      "description": "由只读 verifier 独立审阅 diff 并在真实浏览器中验收目标页面与交互"
+    },
+    {
+      "id": "PR",
+      "label": "提交 PR",
+      "description": "推送特性分支并创建 Pull Request（Gitea gt / GitHub gh）"
+    },
+    {
+      "id": "CI",
+      "label": "等待 CI",
+      "description": "通过后台任务监听 CI 流水线并在失败时通知 @coder 修复"
+    },
+    {
+      "id": "APPROVE_MERGE",
+      "label": "审批合并",
+      "description": "汇总 PR、门禁、浏览器验收与 CI 结果，等待人工审批后合并"
+    }
+  ]
+}

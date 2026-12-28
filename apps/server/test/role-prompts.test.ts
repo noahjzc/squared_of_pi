@@ -79,6 +79,38 @@ describe("Layered Swarm Role Prompt System", () => {
     assert.deepEqual(generic.rolePrompts, {});
   });
 
+  it("loads frontend-delivery workflow plugin with all 7 stages and coder/verifier rolePrompts", () => {
+    const fe = loadWorkflowPlugin("frontend-delivery");
+    assert.ok(fe);
+    assert.equal(fe.summary.id, "frontend-delivery");
+    assert.equal(fe.summary.name, "前端交付流水线");
+    assert.equal(fe.summary.defaultApprovalStage, "APPROVE_MERGE");
+    assert.deepEqual(
+      fe.summary.stages.map((s) => s.id),
+      [
+        "SPEC",
+        "IMPLEMENT",
+        "QUALITY_GATES",
+        "BROWSER_VERIFY",
+        "PR",
+        "CI",
+        "APPROVE_MERGE",
+      ],
+    );
+    assert.match(fe.instructions, /BROWSER_VERIFY/);
+    assert.match(fe.instructions, /git worktree/i);
+    assert.match(fe.instructions, /chrome-devtools/);
+
+    assert.ok(fe.rolePrompts.coder);
+    assert.ok(fe.rolePrompts.verifier);
+    assert.match(fe.rolePrompts.coder, /pnpm/);
+    assert.match(fe.rolePrompts.coder, /DynamicForm/);
+    assert.match(fe.rolePrompts.verifier, /chrome-devtools/);
+    assert.match(fe.rolePrompts.verifier, /tool_search/);
+    assert.match(fe.rolePrompts.verifier, /run_background_task/);
+    assert.match(fe.rolePrompts.verifier, /\[verified\]/);
+  });
+
   it("composes layered Swarm role prompts cleanly without leaking standalone subagent wording", () => {
     const tdd = loadWorkflowPlugin("tdd-delivery");
     assert.ok(tdd);
