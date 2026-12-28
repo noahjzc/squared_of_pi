@@ -64,7 +64,7 @@ function renderUnifiedDiff(diff: string) {
   }
 
   return (
-    <pre className="p-3 font-mono text-[11px] leading-relaxed">
+    <pre className="p-3.5 font-mono text-xs leading-relaxed">
       {diff.split("\n").map((line, i) => {
         let cls = "text-zinc-300";
         if (line.startsWith("@@")) {
@@ -168,51 +168,51 @@ export function GitDiffPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/30 px-3 py-2">
-        <span className="text-xs font-medium text-zinc-300">
+      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/30 px-3.5 py-2.5">
+        <span className="text-sm font-medium text-zinc-200">
           未提交变更 ({totalFiles})
         </span>
         <Button
           onClick={() => void handleRefresh()}
           disabled={refreshing}
-          className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
         >
           <RefreshCw
-            className={cn("h-3 w-3", refreshing && "animate-spin")}
+            className={cn("h-4 w-4", refreshing && "animate-spin")}
           />
           刷新
         </Button>
       </div>
 
       {error && (
-        <div className="border-b border-rose-900/70 bg-rose-950/40 px-3 py-1.5 text-xs text-rose-300">
+        <div className="border-b border-rose-900/70 bg-rose-950/40 px-3.5 py-2 text-sm text-rose-300">
           {error}
         </div>
       )}
 
-      <div className="max-h-56 shrink-0 overflow-y-auto border-b border-zinc-800 bg-zinc-900/20 p-2.5">
+      <div className="max-h-64 shrink-0 overflow-y-auto border-b border-zinc-800 bg-zinc-900/20 p-3">
         {!data || data.projects.length === 0 ? (
-          <div className="py-6 text-center text-xs text-zinc-500">暂无项目</div>
+          <div className="py-6 text-center text-sm text-zinc-500">暂无项目</div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             {data.projects.map((proj) => (
               <div key={proj.projectPath}>
-                <div className="mb-1 flex items-center justify-between gap-2 px-1">
-                  <span className="truncate font-mono text-[11px] font-semibold text-zinc-200">
+                <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
+                  <span className="truncate font-mono text-[13px] font-semibold text-zinc-200">
                     {proj.projectName}
                   </span>
                   {proj.isGitRepo ? (
-                    <span className="inline-flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                      <GitBranch className="h-2.5 w-2.5" />
+                    <span className="inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 font-mono text-xs text-zinc-300">
+                      <GitBranch className="h-3.5 w-3.5" />
                       {proj.branch ?? "HEAD"}
                     </span>
                   ) : (
-                    <span className="text-[10px] text-zinc-500">非 Git 仓库</span>
+                    <span className="text-xs text-zinc-500">非 Git 仓库</span>
                   )}
                 </div>
 
                 {proj.files.length === 0 ? (
-                  <div className="rounded-md border border-zinc-800/60 bg-zinc-950/40 px-2 py-1.5 text-[11px] text-zinc-500">
+                  <div className="rounded-lg border border-zinc-800/60 bg-zinc-950/40 px-2.5 py-2 text-xs text-zinc-500">
                     工作区干净
                   </div>
                 ) : (
@@ -227,7 +227,7 @@ export function GitDiffPanel({
                         <div
                           key={key}
                           className={cn(
-                            "group flex items-center gap-1.5 rounded-md border px-2 py-1 transition",
+                            "group flex items-center gap-2 rounded-lg border px-2.5 py-1.5 transition",
                             active
                               ? "border-sky-700/80 bg-sky-950/40"
                               : "border-transparent bg-zinc-900/60 hover:border-zinc-800 hover:bg-zinc-800/60",
@@ -236,11 +236,11 @@ export function GitDiffPanel({
                           <button
                             type="button"
                             onClick={() => setSelectedKey(key)}
-                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
                           >
                             <span
                               className={cn(
-                                "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded font-mono text-[10px] font-semibold ring-1",
+                                "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded font-mono text-xs font-semibold ring-1",
                                 badge.className,
                               )}
                             >
@@ -248,16 +248,16 @@ export function GitDiffPanel({
                             </span>
                             <span
                               title={file.path}
-                              className="truncate font-mono text-[11px] text-zinc-200"
+                              className="truncate font-mono text-[13px] text-zinc-200"
                             >
                               {file.path}
                             </span>
                           </button>
-                          <span className="shrink-0 font-mono text-[10px]">
+                          <span className="shrink-0 font-mono text-xs">
                             <span className="text-emerald-400">
                               +{file.additions}
                             </span>
-                            <span className="ml-1 text-rose-400">
+                            <span className="ml-1.5 text-rose-400">
                               -{file.deletions}
                             </span>
                           </span>
@@ -271,9 +271,9 @@ export function GitDiffPanel({
                             className="shrink-0 rounded p-1 text-zinc-500 transition hover:bg-rose-950/70 hover:text-rose-300 disabled:opacity-40"
                           >
                             {isReverting ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
+                              <Loader2 className="h-4 w-4 animate-spin" />
                             ) : (
-                              <Undo2 className="h-3 w-3" />
+                              <Undo2 className="h-4 w-4" />
                             )}
                           </button>
                         </div>
@@ -290,8 +290,8 @@ export function GitDiffPanel({
       <div className="min-h-0 flex-1 overflow-auto bg-zinc-950">
         {activeEntry ? (
           <div>
-            <div className="sticky top-0 flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-3 py-1.5 backdrop-blur-sm">
-              <div className="min-w-0 truncate font-mono text-[11px] text-zinc-200">
+            <div className="sticky top-0 flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-3.5 py-2 backdrop-blur-sm">
+              <div className="min-w-0 truncate font-mono text-[13px] text-zinc-200">
                 <span className="text-zinc-500">
                   {activeEntry.projectName}/
                 </span>
@@ -305,16 +305,16 @@ export function GitDiffPanel({
                     activeEntry.file.path,
                   )
                 }
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-800/70 bg-rose-950/50 px-2 py-0.5 text-[11px] text-rose-200 transition hover:bg-rose-900/60 disabled:opacity-40"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-800/70 bg-rose-950/50 px-2.5 py-1 text-xs font-medium text-rose-200 transition hover:bg-rose-900/60 disabled:opacity-40"
               >
-                <Undo2 className="h-3 w-3" />
+                <Undo2 className="h-4 w-4" />
                 撤销
               </Button>
             </div>
             {renderUnifiedDiff(activeEntry.file.diff)}
           </div>
         ) : (
-          <div className="flex h-full items-center justify-center p-6 text-center text-xs text-zinc-500">
+          <div className="flex h-full items-center justify-center p-6 text-center text-sm text-zinc-500">
             {totalFiles === 0
               ? "当前所选项目均无未提交变更"
               : "点击上方文件查看 Unified Diff"}

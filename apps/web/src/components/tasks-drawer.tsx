@@ -154,13 +154,13 @@ export function TasksPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/30 px-3 py-2">
-        <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">
+      <div className="flex items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/30 px-3.5 py-2.5">
+        <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
           <button
             type="button"
             onClick={() => setScope("session")}
             className={cn(
-              "rounded px-2 py-0.5 transition",
+              "rounded-md px-2.5 py-1 font-medium transition",
               scope === "session"
                 ? "bg-zinc-800 text-zinc-100"
                 : "text-zinc-400 hover:text-zinc-200",
@@ -172,7 +172,7 @@ export function TasksPanel({
             type="button"
             onClick={() => setScope("all")}
             className={cn(
-              "rounded px-2 py-0.5 transition",
+              "rounded-md px-2.5 py-1 font-medium transition",
               scope === "all"
                 ? "bg-zinc-800 text-zinc-100"
                 : "text-zinc-400 hover:text-zinc-200",
@@ -185,22 +185,22 @@ export function TasksPanel({
         <Button
           onClick={() => void handleRefresh()}
           disabled={refreshing}
-          className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
         >
-          <RefreshCw className={cn("h-3 w-3", refreshing && "animate-spin")} />
+          <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} />
           刷新
         </Button>
       </div>
 
       {error && (
-        <div className="border-b border-rose-900/80 bg-rose-950/50 px-3 py-1.5 text-xs text-rose-300">
+        <div className="border-b border-rose-900/80 bg-rose-950/50 px-3.5 py-2 text-sm text-rose-300">
           {error}
         </div>
       )}
 
-      <div className="max-h-52 shrink-0 overflow-y-auto border-b border-zinc-800 bg-zinc-900/20 p-2">
+      <div className="max-h-60 shrink-0 overflow-y-auto border-b border-zinc-800 bg-zinc-900/20 p-2.5">
         {visibleTasks.length === 0 ? (
-          <p className="px-3 py-6 text-center text-xs text-zinc-500">
+          <p className="px-3 py-6 text-center text-sm text-zinc-500">
             暂无后台任务
           </p>
         ) : (
@@ -217,19 +217,19 @@ export function TasksPanel({
                       void loadLogs(task.id);
                     }}
                     className={cn(
-                      "flex w-full flex-col gap-1 rounded-lg border p-2 text-left transition",
+                      "flex w-full flex-col gap-1.5 rounded-lg border p-2.5 text-left transition",
                       selected
                         ? "border-zinc-700 bg-zinc-900 text-zinc-100"
                         : "border-transparent bg-zinc-900/40 text-zinc-300 hover:bg-zinc-900/80",
                     )}
                   >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-xs font-medium">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-sm font-medium">
                         {task.label || task.command}
                       </span>
                       <span
                         className={cn(
-                          "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset",
+                          "shrink-0 rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset",
                           meta.className,
                         )}
                       >
@@ -237,10 +237,10 @@ export function TasksPanel({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                       <span
                         title={task.cwd}
-                        className="max-w-[110px] truncate rounded bg-zinc-800/80 px-1 py-0.5 font-mono text-zinc-400"
+                        className="max-w-[140px] truncate rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-xs text-zinc-300"
                       >
                         {cwdBasename(task.cwd)}
                       </span>
@@ -248,7 +248,7 @@ export function TasksPanel({
                         {formatDuration(task.startedAt, task.finishedAt)}
                       </span>
                       {task.isDaemon && (
-                        <span className="rounded bg-violet-950/70 px-1 py-0.5 text-violet-300">
+                        <span className="rounded bg-violet-950/70 px-1.5 py-0.5 text-xs text-violet-300">
                           daemon
                         </span>
                       )}
@@ -267,12 +267,12 @@ export function TasksPanel({
       <div className="flex min-h-0 flex-1 flex-col">
         {selectedTask ? (
           <>
-            <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/40 px-3 py-2">
+            <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/40 px-3.5 py-2.5">
               <div className="min-w-0">
-                <div className="truncate font-mono text-[11px] text-zinc-200">
+                <div className="truncate font-mono text-[13px] text-zinc-200">
                   $ {selectedTask.command}
                 </div>
-                <div className="mt-0.5 truncate font-mono text-[10px] text-zinc-500">
+                <div className="mt-0.5 truncate font-mono text-xs text-zinc-500">
                   {selectedTask.id} · {selectedTask.cwd}
                 </div>
               </div>
@@ -281,12 +281,12 @@ export function TasksPanel({
                 <Button
                   onClick={() => void loadLogs(selectedTask.id)}
                   disabled={loadingLogs}
-                  className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
                 >
                   {loadingLogs ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <RefreshCw className="h-3 w-3" />
+                    <RefreshCw className="h-4 w-4" />
                   )}
                   日志
                 </Button>
@@ -295,33 +295,33 @@ export function TasksPanel({
                   <Button
                     onClick={() => void handleKill(selectedTask.id)}
                     disabled={killingId === selectedTask.id}
-                    className="inline-flex items-center gap-1 rounded-md border border-rose-800/70 bg-rose-950/60 px-2 py-0.5 text-[11px] font-medium text-rose-200 transition hover:bg-rose-900/70 disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-800/70 bg-rose-950/60 px-2.5 py-1.5 text-xs font-medium text-rose-200 transition hover:bg-rose-900/70 disabled:opacity-40"
                   >
-                    <Square className="h-3 w-3 fill-current" />
+                    <Square className="h-3.5 w-3.5 fill-current" />
                     终止
                   </Button>
                 )}
               </div>
             </div>
 
-            <div className="flex-1 overflow-auto bg-zinc-950 p-3">
+            <div className="flex-1 overflow-auto bg-zinc-950 p-3.5">
               {loadingLogs && !logs ? (
-                <div className="py-10 text-center text-xs text-zinc-500">
+                <div className="py-10 text-center text-sm text-zinc-500">
                   加载日志中...
                 </div>
               ) : logs?.content ? (
-                <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-zinc-300">
+                <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-zinc-300">
                   {logs.content}
                 </pre>
               ) : (
-                <div className="py-10 text-center text-xs text-zinc-500">
+                <div className="py-10 text-center text-sm text-zinc-500">
                   （暂无输出）
                 </div>
               )}
             </div>
           </>
         ) : (
-          <div className="flex flex-1 items-center justify-center p-6 text-xs text-zinc-500">
+          <div className="flex flex-1 items-center justify-center p-6 text-sm text-zinc-500">
             选择一个后台任务查看输出日志
           </div>
         )}

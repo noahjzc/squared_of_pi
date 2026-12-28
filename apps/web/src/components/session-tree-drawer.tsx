@@ -82,9 +82,9 @@ function TreeNodeRow({
   return (
     <div>
       <div
-        style={{ paddingLeft: `${Math.min(depth, 8) * 14 + 8}px` }}
+        style={{ paddingLeft: `${Math.min(depth, 8) * 14 + 10}px` }}
         className={cn(
-          "group flex items-start justify-between gap-2 rounded-lg border px-2 py-1.5 transition",
+          "group flex items-start justify-between gap-2 rounded-lg border px-2.5 py-2 transition",
           node.isLeaf
             ? "border-emerald-700/70 bg-emerald-950/30"
             : node.isOnActiveBranch
@@ -96,22 +96,22 @@ function TreeNodeRow({
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={cn(
-                "rounded px-1.5 py-0.5 font-mono text-[10px] ring-1",
+                "rounded px-1.5 py-0.5 font-mono text-xs ring-1",
                 badge.className,
               )}
             >
               {badge.label}
             </span>
-            <span className="font-mono text-[10px] text-zinc-500">
+            <span className="font-mono text-xs text-zinc-500">
               {node.id.slice(0, 8)}
             </span>
             {node.isLeaf && (
-              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-xs font-medium text-emerald-300">
                 当前位置
               </span>
             )}
           </div>
-          <p className="mt-1 line-clamp-2 text-xs text-zinc-200">
+          <p className="mt-1.5 line-clamp-2 text-sm text-zinc-200">
             {node.preview}
           </p>
         </div>
@@ -120,10 +120,10 @@ function TreeNodeRow({
           <Button
             disabled={Boolean(navigatingId) || disabled}
             onClick={() => onSelect(node.id)}
-            className="shrink-0 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 opacity-80 transition hover:border-sky-600 hover:bg-sky-950/60 hover:text-sky-200 group-hover:opacity-100 disabled:opacity-40"
+            className="shrink-0 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-300 opacity-85 transition hover:border-sky-600 hover:bg-sky-950/60 hover:text-sky-200 group-hover:opacity-100 disabled:opacity-40"
           >
             {isNavigating ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               "切换"
             )}
@@ -197,7 +197,7 @@ export function SessionTreePanel({
 
   if (!sessionId) {
     return (
-      <div className="flex flex-1 items-center justify-center p-6 text-xs text-zinc-500">
+      <div className="flex flex-1 items-center justify-center p-6 text-sm text-zinc-500">
         请先选择或创建一个会话
       </div>
     );
@@ -205,50 +205,50 @@ export function SessionTreePanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/30 px-3 py-2">
-        <span className="font-mono text-[11px] text-zinc-400">
+      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/30 px-3.5 py-2.5">
+        <span className="font-mono text-xs text-zinc-300">
           会话 {sessionId.slice(0, 8)}
         </span>
         <Button
           onClick={() => void loadTree()}
           disabled={loading}
-          className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
         >
-          <RefreshCw className={cn("h-3 w-3", loading && "animate-spin")} />
+          <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
           刷新
         </Button>
       </div>
 
-      <div className="border-b border-zinc-800/80 bg-zinc-900/20 px-3 py-1.5">
-        <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-zinc-400">
+      <div className="border-b border-zinc-800/80 bg-zinc-900/20 px-3.5 py-2">
+        <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
           <input
             type="checkbox"
             checked={summarize}
             onChange={(e) => setSummarize(e.target.checked)}
-            className="h-3.5 w-3.5 accent-emerald-400"
+            className="h-4 w-4 accent-emerald-400"
           />
           <span>切换时为离开的分支生成摘要（branch_summary）</span>
         </label>
       </div>
 
       {error && (
-        <div className="border-b border-rose-900/70 bg-rose-950/40 px-3 py-1.5 text-xs text-rose-300">
+        <div className="border-b border-rose-900/70 bg-rose-950/40 px-3.5 py-2 text-sm text-rose-300">
           {error}
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3.5">
         {loading && !tree ? (
-          <div className="flex items-center justify-center gap-2 py-12 text-xs text-zinc-500">
+          <div className="flex items-center justify-center gap-2 py-12 text-sm text-zinc-500">
             <Loader2 className="h-4 w-4 animate-spin" />
             加载会话树中...
           </div>
         ) : !tree || tree.roots.length === 0 ? (
-          <div className="py-12 text-center text-xs text-zinc-500">
+          <div className="py-12 text-center text-sm text-zinc-500">
             当前会话暂无消息节点
           </div>
         ) : (
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             {tree.roots.map((root) => (
               <TreeNodeRow
                 key={root.id}

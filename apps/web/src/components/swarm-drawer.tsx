@@ -11,18 +11,24 @@ import {
 } from "@/lib/sessions-api";
 import { cn } from "@/lib/utils";
 import type {
+  ChatStreamPhase,
+  SessionRunStatus,
   SessionSummary,
+  SubagentRole,
   SwarmDetail,
+  SwarmMemberSummary,
   SwarmStageStatus,
   SwarmStatus,
   SwarmSummary,
 } from "@squared-of-pi/shared";
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
-  Circle,
   Clock,
+  Layers,
   Loader2,
+  MessageSquareText,
   Network,
   Play,
   RefreshCw,
@@ -30,7 +36,6 @@ import {
   ShieldAlert,
   Square,
   Trash2,
-  Users,
   X,
   XCircle,
 } from "lucide-react";
@@ -63,7 +68,7 @@ const SWARM_STATUS_META: Record<
     className: "bg-sky-950/80 text-sky-300 ring-sky-800/60",
   },
   failed: {
-    label: "失败",
+    label: "已中断",
     className: "bg-rose-950/80 text-rose-300 ring-rose-800/60",
   },
   cancelled: {
@@ -72,18 +77,50 @@ const SWARM_STATUS_META: Record<
   },
 };
 
-function renderStageIcon(status: SwarmStageStatus) {
+const MEMBER_ROLE_META: Record<
+  "orchestrator" | SubagentRole,
+  { label: string; className: string }
+> = {
+  orchestrator: {
+    label: "统筹",
+    className: "bg-indigo-950/80 text-indigo-300 ring-indigo-800/60",
+  },
+  research: SUBAGENT_ROLE_META.research,
+  coder: SUBAGENT_ROLE_META.coder,
+  verifier: SUBAGENT_ROLE_META.verifier,
+};
+
+function formatMemberActivity(
+  status: SessionRunStatus | "idle" | "killed",
+  phase?: ChatStreamPhase,
+  detail?: string,
+): string {
+  if (status === "running") {
+    switch (phase) {
+      case "thinking":
+        return "思考中...";
+      case "responding":
+        return "输出回复中...";
+      case "tool":
+        return detail ? `执行工具 ${detail}` : "调用工具中...";
+      case "compacting":
+        return "压缩上下文...";
+      case "retrying":
+        return detail || "重试中...";
+      default:
+        return "运行中...";
+    }
+  }
   switch (status) {
     case "done":
-      return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />;
-    case "in_progress":
-      return <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-300" />;
-    case "failed":
-      return <XCircle className="h-3.5 w-3.5 text-rose-400" />;
-    case "skipped":
-      return <Clock className="h-3.5 w-3.5 text-zinc-500" />;
-    default:
-      return <Circle className="h-3.5 w-3.5 text-zinc-600" />;
+    case "idle":
+      return "待命";
+    case "error":
+      return "执行出错";
+    case "aborted":
+      return "已中止";
+    case "killed":
+      return "已终止";
   }
 }
 
@@ -93,7 +130,7 @@ function renderHighlightedText(text: string) {
     part.startsWith("@") ? (
       <span
         key={idx}
-        className="rounded bg-sky-500/20 px-1 py-0.2 font-medium text-sky-300"
+        className="rounded bg-sky-500/20 px-1 py-0.5 font-medium text-sky-300"
       >
         {part}
       </span>
@@ -113,6 +150,46 @@ function formatTime(iso: string): string {
   });
 }
 
+function stageStatusBadge(
+  status: SwarmStageStatus,
+  isNext: boolean,
+): { label: string; className: string } {
+  if (status === "done") {
+    return {
+      label: "已完成",
+      className: "bg-emerald-950/70 text-emerald-300 ring-emerald-800/60",
+    };
+  }
+  if (status === "in_progress") {
+    return {
+      label: "进行中",
+      className: "bg-amber-950/80 text-amber-300 ring-amber-700/70",
+    };
+  }
+  if (status === "failed") {
+    return {
+      label: "失败",
+      className: "bg-rose-950/80 text-rose-300 ring-rose-800/60",
+    };
+  }
+  if (status === "skipped") {
+    return {
+      label: "已跳过",
+      className: "bg-zinc-800 text-zinc-400 ring-zinc-700",
+    };
+  }
+  if (isNext) {
+    return {
+      label: "下一步",
+      className: "bg-sky-950/80 text-sky-300 ring-sky-800/70",
+    };
+  }
+  return {
+    label: "待执行",
+    className: "bg-zinc-900 text-zinc-500 ring-zinc-800",
+  };
+}
+
 export function SwarmPanel({
   swarms,
   sessions = [],
@@ -122,6 +199,7 @@ export function SwarmPanel({
 }: SwarmPanelProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SwarmDetail | null>(null);
+  const [subTab, setSubTab] = useState<"overview" | "board">("overview");
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -133,7 +211,6 @@ export function SwarmPanel({
   const [postingMessage, setPostingMessage] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
 
-  // Resolve anchor main session (trace back if viewing a subagent or swarm member)
   const rootSessionId = useMemo(() => {
     if (!activeSessionId) return null;
     const active = sessions.find((s) => s.id === activeSessionId);
@@ -159,6 +236,79 @@ export function SwarmPanel({
     const others = swarms.filter((s) => s.parentSessionId !== rootSessionId);
     return [...linked, ...others];
   }, [swarms, rootSessionId]);
+
+  // Real-time live activity overlay: merge SSE `session.runState` onto `detail.members`
+  const liveMembers = useMemo<SwarmMemberSummary[]>(() => {
+    if (!detail) return [];
+    const sessionMap = new Map(sessions.map((s) => [s.id, s]));
+    return detail.members.map((m) => {
+      if (m.status === "killed") return m;
+      const liveSession = sessionMap.get(m.sessionId);
+      const rs = liveSession?.runState;
+      if (!rs) return m;
+      return {
+        ...m,
+        status: rs.status,
+        phase: rs.phase,
+        detail: rs.detail,
+      };
+    });
+  }, [detail, sessions]);
+
+  const activeRunningMembers = useMemo(
+    () => liveMembers.filter((m) => m.status === "running"),
+    [liveMembers],
+  );
+
+  const orchestratorMember = useMemo(
+    () => liveMembers.find((m) => m.name === "orchestrator") ?? null,
+    [liveMembers],
+  );
+  const workerMembers = useMemo(
+    () => liveMembers.filter((m) => m.name !== "orchestrator"),
+    [liveMembers],
+  );
+
+  const stageProgress = useMemo(() => {
+    const stages = detail?.stages ?? [];
+    const total = stages.length;
+    const doneCount = stages.filter(
+      (s) => s.status === "done" || s.status === "skipped",
+    ).length;
+    const inProgressIdx = stages.findIndex((s) => s.status === "in_progress");
+    const failedIdx = stages.findIndex((s) => s.status === "failed");
+    const firstPendingIdx = stages.findIndex((s) => s.status === "pending");
+
+    const currentIdx =
+      inProgressIdx !== -1
+        ? inProgressIdx
+        : failedIdx !== -1
+          ? failedIdx
+          : firstPendingIdx !== -1
+            ? firstPendingIdx
+            : total > 0
+              ? total - 1
+              : -1;
+
+    const currentStage = currentIdx >= 0 ? stages[currentIdx] ?? null : null;
+    const upcomingStages =
+      currentIdx >= 0
+        ? stages.slice(currentIdx + 1).filter((s) => s.status === "pending")
+        : [];
+    const nextStage = upcomingStages[0] ?? null;
+    const percent = total > 0 ? Math.round((doneCount / total) * 100) : 0;
+
+    return {
+      stages,
+      total,
+      doneCount,
+      currentIdx,
+      currentStage,
+      nextStage,
+      upcomingStages,
+      percent,
+    };
+  }, [detail]);
 
   const loadDetail = useCallback(async (id: string) => {
     setLoadingDetail(true);
@@ -293,362 +443,675 @@ export function SwarmPanel({
     }
   };
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {/* Agent Hierarchy (协作关系): Swarms + Subagents */}
-      <div className="shrink-0 border-b border-zinc-800/80 bg-zinc-900/30 px-3 py-2">
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-300">
-            <Users className="h-3.5 w-3.5 text-sky-400" />
-            协作关系
-          </span>
-          <Button
-            onClick={() => void handleRefresh()}
-            disabled={refreshing}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+  const renderMemberCard = (m: SwarmMemberSummary) => {
+    const isInspecting = activeSessionId === m.sessionId;
+    const roleMeta = MEMBER_ROLE_META[m.role];
+    const activity = formatMemberActivity(m.status, m.phase, m.detail);
+    const isRunning = m.status === "running";
+
+    return (
+      <button
+        key={m.name}
+        type="button"
+        onClick={() => onSelectSession(m.sessionId)}
+        className={cn(
+          "flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left text-sm transition",
+          isInspecting
+            ? "border-sky-500/80 bg-sky-950/50 text-zinc-100"
+            : "border-zinc-800 bg-zinc-900/70 text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800/80",
+        )}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className={cn(
+              "h-2.5 w-2.5 shrink-0 rounded-full",
+              isRunning
+                ? "animate-pulse bg-emerald-400"
+                : m.status === "killed"
+                  ? "bg-zinc-600"
+                  : m.status === "error"
+                    ? "bg-rose-400"
+                    : "bg-sky-400",
+            )}
+          />
+          <span className="truncate font-mono font-semibold">@{m.name}</span>
+          <span
+            className={cn(
+              "shrink-0 rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset",
+              roleMeta.className,
+            )}
           >
-            <RefreshCw className={cn("h-3 w-3", refreshing && "animate-spin")} />
-            刷新
-          </Button>
+            {roleMeta.label}
+          </span>
         </div>
 
-        {/* Subagents linked to current root session */}
-        {linkedSubagents.length > 0 && (
-          <div className="mt-2 space-y-1">
-            <div className="text-[10px] font-medium text-zinc-500">
-              子代理 ({linkedSubagents.length})
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {linkedSubagents.map((sub) => {
-                const isSelected = activeSessionId === sub.id;
-                const isRunning = sub.runState?.status === "running";
-                const roleMeta = sub.subagentRole
-                  ? SUBAGENT_ROLE_META[sub.subagentRole]
-                  : null;
-                return (
-                  <button
-                    key={sub.id}
-                    type="button"
-                    onClick={() => onSelectSession(sub.id)}
-                    className={cn(
-                      "inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition",
-                      isSelected
-                        ? "border-sky-500/80 bg-sky-950/50 text-zinc-100"
-                        : "border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "h-1.5 w-1.5 shrink-0 rounded-full",
-                        isRunning
-                          ? "animate-pulse bg-emerald-400"
-                          : sub.runState?.status === "error"
-                            ? "bg-rose-400"
-                            : "bg-sky-400",
-                      )}
-                    />
-                    {roleMeta && (
-                      <span
-                        className={cn(
-                          "shrink-0 rounded px-1 py-0.2 text-[9px] font-medium ring-1 ring-inset",
-                          roleMeta.className,
-                        )}
-                      >
-                        {roleMeta.label}
-                      </span>
-                    )}
-                    <span className="max-w-[140px] truncate font-medium">
-                      {sub.subagentTitle || sub.title}
-                    </span>
-                    <span className="shrink-0 text-[10px] text-zinc-500">
-                      {sub.messageCount}条
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+        <div className="flex shrink-0 items-center gap-2">
+          <span
+            className={cn(
+              "max-w-[150px] truncate text-xs",
+              isRunning ? "font-medium text-emerald-300" : "text-zinc-400",
+            )}
+          >
+            {activity}
+          </span>
+          <span className="text-xs text-sky-400">查看对话 →</span>
+        </div>
+      </button>
+    );
+  };
 
-        {/* Swarm selector strip */}
-        {orderedSwarms.length > 0 && (
-          <div className="mt-2 space-y-1">
-            <div className="text-[10px] font-medium text-zinc-500">
-              蜂群任务 ({orderedSwarms.length})
-            </div>
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              {orderedSwarms.map((item) => {
-                const meta = SWARM_STATUS_META[item.status];
-                const selected = item.id === selectedId;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedId(item.id);
-                      void loadDetail(item.id);
-                    }}
+  const renderSubagentsSection = () => {
+    if (linkedSubagents.length === 0) return null;
+    return (
+      <div className="space-y-2">
+        <div className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+          独立子代理 ({linkedSubagents.length})
+        </div>
+        <div className="space-y-2">
+          {linkedSubagents.map((sub) => {
+            const isSelected = activeSessionId === sub.id;
+            const status = sub.runState?.status ?? "idle";
+            const isRunning = status === "running";
+            const roleMeta = sub.subagentRole
+              ? SUBAGENT_ROLE_META[sub.subagentRole]
+              : null;
+            const activity = formatMemberActivity(
+              status,
+              sub.runState?.phase,
+              sub.runState?.detail,
+            );
+
+            return (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => onSelectSession(sub.id)}
+                className={cn(
+                  "flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left text-sm transition",
+                  isSelected
+                    ? "border-sky-500/80 bg-sky-950/50 text-zinc-100"
+                    : "border-zinc-800 bg-zinc-900/70 text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800/80",
+                )}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
                     className={cn(
-                      "inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition",
-                      selected
-                        ? "border-zinc-700 bg-zinc-800 text-zinc-100"
-                        : "border-zinc-800/80 bg-zinc-900/50 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
+                      "h-2.5 w-2.5 shrink-0 rounded-full",
+                      isRunning
+                        ? "animate-pulse bg-emerald-400"
+                        : status === "error"
+                          ? "bg-rose-400"
+                          : "bg-sky-400",
                     )}
-                  >
-                    <span className="max-w-[130px] truncate font-medium">
-                      {item.title}
-                    </span>
+                  />
+                  {roleMeta && (
                     <span
                       className={cn(
-                        "rounded px-1 py-0.2 text-[9px] font-medium ring-1 ring-inset",
-                        meta.className,
+                        "shrink-0 rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset",
+                        roleMeta.className,
                       )}
                     >
-                      {meta.label}
+                      {roleMeta.label}
                     </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+                  )}
+                  <span className="truncate font-medium">
+                    {sub.subagentTitle || sub.title}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2 text-xs">
+                  <span
+                    className={cn(
+                      isRunning
+                        ? "font-medium text-emerald-300"
+                        : "text-zinc-400",
+                    )}
+                  >
+                    {activity}
+                  </span>
+                  <span className="text-zinc-500">{sub.messageCount} 条</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const latestBoardMessage =
+    detail && detail.messages.length > 0
+      ? detail.messages[detail.messages.length - 1]
+      : null;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Top Swarm Switcher Bar */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/30 px-3 py-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+          {orderedSwarms.length === 0 ? (
+            <span className="flex items-center gap-1.5 text-sm font-medium text-zinc-400">
+              <Network className="h-4 w-4 text-sky-400" />
+              协作中心
+            </span>
+          ) : (
+            orderedSwarms.map((item) => {
+              const meta = SWARM_STATUS_META[item.status];
+              const selected = item.id === selectedId;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedId(item.id);
+                    void loadDetail(item.id);
+                  }}
+                  className={cn(
+                    "inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition",
+                    selected
+                      ? "border-zinc-700 bg-zinc-800 text-zinc-100"
+                      : "border-zinc-800/80 bg-zinc-900/50 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
+                  )}
+                >
+                  <span className="max-w-[150px] truncate">{item.title}</span>
+                  <span
+                    className={cn(
+                      "rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset",
+                      meta.className,
+                    )}
+                  >
+                    {meta.label}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <Button
+          onClick={() => void handleRefresh()}
+          disabled={refreshing}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+        >
+          <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} />
+          刷新
+        </Button>
       </div>
 
       {error && (
-        <div className="border-b border-rose-900/80 bg-rose-950/50 px-3 py-1.5 text-xs text-rose-300">
+        <div className="border-b border-rose-900/80 bg-rose-950/50 px-3.5 py-2 text-sm text-rose-300">
           {error}
         </div>
       )}
 
       {detail ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          {/* Header + Resume / Cancel / Delete */}
-          <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/40 px-3 py-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-xs font-semibold text-zinc-100">
+          {/* Hero Progress & Now/Next Card */}
+          <div className="shrink-0 space-y-3 border-b border-zinc-800 bg-zinc-900/50 p-3.5">
+            {/* 1. Header row */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <h3 className="truncate text-base font-semibold text-zinc-100">
                   {detail.swarm.title}
-                </span>
-                <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                </h3>
+                <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-xs text-zinc-300">
                   {detail.swarm.workflowId}
                 </span>
+                <span
+                  className={cn(
+                    "rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset",
+                    SWARM_STATUS_META[detail.swarm.status].className,
+                  )}
+                >
+                  {SWARM_STATUS_META[detail.swarm.status].label}
+                </span>
               </div>
-              <div className="mt-0.5 text-[10px] text-zinc-500">
-                {detail.swarm.id} · autoApprove=
-                {detail.swarm.autoApprove ? "true" : "false"}
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {(detail.swarm.status === "failed" ||
+                  detail.swarm.status === "cancelled") && (
+                  <Button
+                    onClick={() => void handleResume(detail.swarm.id)}
+                    disabled={busyAction}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-40"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    继续运行
+                  </Button>
+                )}
+                {(detail.swarm.status === "running" ||
+                  detail.swarm.status === "waiting_approval") && (
+                  <Button
+                    onClick={() => void handleCancel(detail.swarm.id)}
+                    disabled={busyAction}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-800/70 bg-rose-950/50 px-2.5 py-1.5 text-xs font-medium text-rose-200 transition hover:bg-rose-900/60 disabled:opacity-40"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                    取消
+                  </Button>
+                )}
+                <Button
+                  onClick={() => void handleDelete(detail.swarm.id)}
+                  disabled={busyAction}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition hover:bg-zinc-800 hover:text-rose-300 disabled:opacity-40"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  删除
+                </Button>
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
-              {(detail.swarm.status === "failed" ||
-                detail.swarm.status === "cancelled") && (
+            {/* 2. Overall Progress Bar */}
+            {stageProgress.total > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-zinc-400">
+                  <span>
+                    阶段进度：已完成 {stageProgress.doneCount} /{" "}
+                    {stageProgress.total}
+                  </span>
+                  <span className="font-mono font-medium text-zinc-300">
+                    {stageProgress.percent}%
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className={cn(
+                      "h-full rounded-full transition-all",
+                      detail.swarm.status === "failed"
+                        ? "bg-rose-500"
+                        : detail.swarm.status === "waiting_approval"
+                          ? "bg-amber-400"
+                          : "bg-emerald-400",
+                    )}
+                    style={{
+                      width: `${Math.max(
+                        stageProgress.percent,
+                        detail.swarm.status === "running" ? 8 : 0,
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 3. NOW Highlight Box */}
+            {detail.swarm.status === "waiting_approval" &&
+            detail.swarm.pendingApproval ? (
+              <div className="space-y-2.5 rounded-xl border border-amber-700/70 bg-amber-950/35 p-3">
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-amber-300">
+                      等待你审批
+                    </div>
+                    <div className="text-sm font-semibold text-amber-100">
+                      {detail.swarm.pendingApproval.title}
+                    </div>
+                    <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-amber-100/90">
+                      {detail.swarm.pendingApproval.summary}
+                    </div>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={approvalComment}
+                  onChange={(e) => setApprovalComment(e.target.value)}
+                  placeholder="可选审批备注或驳回意见..."
+                  className="w-full rounded-lg border border-amber-800/60 bg-zinc-950/80 px-3 py-1.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
+                />
+                <div className="flex items-center gap-2">
+                  <Button
+                    onClick={() => void handleApproval("approved")}
+                    disabled={resolvingApproval}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-40"
+                  >
+                    批准继续
+                  </Button>
+                  <Button
+                    onClick={() => void handleApproval("rejected")}
+                    disabled={resolvingApproval}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-800 bg-rose-950/80 px-3.5 py-1.5 text-xs font-medium text-rose-200 transition hover:bg-rose-900 disabled:opacity-40"
+                  >
+                    驳回并反馈
+                  </Button>
+                </div>
+              </div>
+            ) : detail.swarm.status === "failed" ? (
+              <div className="space-y-2.5 rounded-xl border border-rose-800/70 bg-rose-950/35 p-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-rose-300">
+                      任务已中断
+                    </div>
+                    <div className="break-words text-sm text-rose-100">
+                      {detail.swarm.error || "蜂群运行意外中止，可点击下方按钮恢复执行。"}
+                    </div>
+                  </div>
+                </div>
                 <Button
                   onClick={() => void handleResume(detail.swarm.id)}
                   disabled={busyAction}
-                  className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-medium text-white transition hover:bg-emerald-500 disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-40"
                 >
-                  <Play className="h-3 w-3 fill-current" />
+                  <Play className="h-3.5 w-3.5 fill-current" />
                   继续运行
                 </Button>
-              )}
-              {(detail.swarm.status === "running" ||
-                detail.swarm.status === "waiting_approval") && (
-                <Button
-                  onClick={() => void handleCancel(detail.swarm.id)}
-                  disabled={busyAction}
-                  className="inline-flex items-center gap-1 rounded-md border border-rose-800/70 bg-rose-950/50 px-2 py-0.5 text-[11px] text-rose-200 transition hover:bg-rose-900/60 disabled:opacity-40"
-                >
-                  <Square className="h-3 w-3 fill-current" />
-                  取消
-                </Button>
-              )}
-              <Button
-                onClick={() => void handleDelete(detail.swarm.id)}
-                disabled={busyAction}
-                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-400 transition hover:bg-zinc-800 hover:text-rose-300 disabled:opacity-40"
-              >
-                <Trash2 className="h-3 w-3" />
-                删除
-              </Button>
-            </div>
-          </div>
-
-          {/* Error banner when failed */}
-          {detail.swarm.error && (
-            <div className="flex items-start gap-2 border-b border-rose-900/70 bg-rose-950/35 px-3 py-2 text-xs text-rose-200">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
-              <span className="min-w-0 break-words">{detail.swarm.error}</span>
-            </div>
-          )}
-
-          {/* Stage pipeline */}
-          {detail.stages.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1 border-b border-zinc-800/80 bg-zinc-950 px-3 py-2">
-              {detail.stages.map((stage) => (
-                <div
-                  key={stage.id}
-                  title={stage.note || stage.id}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px]",
-                    stage.status === "done"
-                      ? "border-emerald-900/70 bg-emerald-950/30 text-emerald-200"
-                      : stage.status === "in_progress"
-                        ? "border-amber-800/70 bg-amber-950/40 text-amber-200"
-                        : stage.status === "failed"
-                          ? "border-rose-900/70 bg-rose-950/40 text-rose-200"
-                          : "border-zinc-800 bg-zinc-900/50 text-zinc-500",
-                  )}
-                >
-                  {renderStageIcon(stage.status)}
-                  <span>{stage.label}</span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Approval Gate Card */}
-          {detail.swarm.status === "waiting_approval" &&
-            detail.swarm.pendingApproval && (
-              <div className="border-b border-amber-800/70 bg-amber-950/30 px-3 py-2.5">
-                <div className="flex items-start gap-2">
-                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="text-xs font-semibold text-amber-200">
-                      待人工审批：{detail.swarm.pendingApproval.title}
-                    </div>
-                    <div className="whitespace-pre-wrap text-xs text-amber-100/90">
-                      {detail.swarm.pendingApproval.summary}
-                    </div>
-                    <input
-                      type="text"
-                      value={approvalComment}
-                      onChange={(e) => setApprovalComment(e.target.value)}
-                      placeholder="可选审批备注或驳回意见..."
-                      className="w-full rounded-md border border-amber-800/60 bg-zinc-950/80 px-2.5 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
-                    />
-                    <div className="flex items-center gap-2">
-                      <Button
-                        onClick={() => void handleApproval("approved")}
-                        disabled={resolvingApproval}
-                        className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-40"
-                      >
-                        批准继续
-                      </Button>
-                      <Button
-                        onClick={() => void handleApproval("rejected")}
-                        disabled={resolvingApproval}
-                        className="inline-flex items-center gap-1 rounded-md border border-rose-800 bg-rose-950/80 px-3 py-1 text-xs font-medium text-rose-200 transition hover:bg-rose-900 disabled:opacity-40"
-                      >
-                        驳回并反馈
-                      </Button>
-                    </div>
-                  </div>
-                </div>
               </div>
-            )}
-
-          {/* Member tree pills */}
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-800/80 bg-zinc-900/20 px-3 py-1.5">
-            <span className="text-[10px] text-zinc-500">成员:</span>
-            {detail.members.map((m) => {
-              const isInspecting = activeSessionId === m.sessionId;
-              return (
-                <button
-                  key={m.name}
-                  type="button"
-                  onClick={() => onSelectSession(m.sessionId)}
-                  title={`点击查看 @${m.name} (${m.role}) 完整会话记录`}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition",
-                    isInspecting
-                      ? "border-sky-500/80 bg-sky-950/60 text-zinc-100"
-                      : "border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800",
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full",
-                      m.status === "running"
-                        ? "animate-pulse bg-emerald-400"
-                        : m.status === "killed"
-                          ? "bg-zinc-600"
-                          : m.status === "error"
-                            ? "bg-rose-400"
-                            : "bg-sky-400",
-                    )}
-                  />
-                  <span className="font-mono">@{m.name}</span>
-                  <span className="text-[9px] text-zinc-500">{m.role}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Shared Message Board */}
-          <div className="flex-1 space-y-2 overflow-y-auto p-3">
-            {loadingDetail && detail.messages.length === 0 ? (
-              <div className="py-10 text-center text-xs text-zinc-500">
-                加载板报中...
+            ) : detail.swarm.status === "completed" ? (
+              <div className="space-y-1 rounded-xl border border-emerald-800/70 bg-emerald-950/30 p-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-200">
+                  <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                  蜂群已交付完成
+                </div>
+                {detail.finalSummary && (
+                  <p className="line-clamp-3 whitespace-pre-wrap text-[13px] leading-relaxed text-zinc-300">
+                    {detail.finalSummary}
+                  </p>
+                )}
+              </div>
+            ) : detail.swarm.status === "cancelled" ? (
+              <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 p-3 text-sm text-zinc-400">
+                <XCircle className="h-5 w-5 text-zinc-500" />
+                任务已取消
               </div>
             ) : (
-              detail.messages.map((msg) => (
-                <div
-                  key={msg.seq}
-                  className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-2.5"
-                >
-                  <div className="mb-1 flex items-center justify-between text-[11px]">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-zinc-500">
-                        #{msg.seq}
-                      </span>
-                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-200">
-                        @{msg.from}
-                      </span>
+              /* Running state: unmistakable NOW card */
+              <div className="space-y-2.5 rounded-xl border border-emerald-800/70 bg-emerald-950/25 p-3">
+                <div className="flex items-start gap-2.5">
+                  <Loader2 className="mt-0.5 h-5 w-5 shrink-0 animate-spin text-emerald-400" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-emerald-300">
+                      正在进行
+                      {stageProgress.total > 0 && stageProgress.currentIdx >= 0
+                        ? ` · 第 ${stageProgress.currentIdx + 1}/${stageProgress.total} 步`
+                        : ""}
                     </div>
-                    <span className="font-mono text-[10px] text-zinc-500">
-                      {formatTime(msg.timestamp)}
-                    </span>
-                  </div>
-                  <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-200">
-                    {renderHighlightedText(msg.text)}
+                    <div className="text-sm font-semibold text-zinc-100">
+                      {stageProgress.currentStage
+                        ? `${stageProgress.currentStage.label} (${stageProgress.currentStage.id})`
+                        : "蜂群协同执行中"}
+                    </div>
+                    {stageProgress.currentStage?.note && (
+                      <div className="text-[13px] text-zinc-300">
+                        {stageProgress.currentStage.note}
+                      </div>
+                    )}
                   </div>
                 </div>
-              ))
+
+                {/* Live Active Member Strip */}
+                {activeRunningMembers.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {activeRunningMembers.map((m) => (
+                      <button
+                        key={m.name}
+                        type="button"
+                        onClick={() => onSelectSession(m.sessionId)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-800/70 bg-zinc-950/80 px-2.5 py-1 text-xs text-zinc-100 transition hover:border-emerald-600"
+                      >
+                        <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                        <span className="font-mono font-semibold">
+                          @{m.name}
+                        </span>
+                        <span className="text-emerald-300">
+                          · {formatMemberActivity(m.status, m.phase, m.detail)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : latestBoardMessage ? (
+                  <div className="truncate rounded-lg bg-zinc-950/60 px-2.5 py-1.5 text-xs text-zinc-400">
+                    最新板报 @{latestBoardMessage.from}：
+                    {latestBoardMessage.text.replace(/\s+/g, " ").slice(0, 120)}
+                  </div>
+                ) : null}
+              </div>
             )}
+
+            {/* 4. NEXT Strip */}
+            {detail.swarm.status !== "completed" &&
+              detail.swarm.status !== "cancelled" && (
+                <div className="flex items-center gap-2 rounded-lg border border-zinc-800/90 bg-zinc-950/70 px-3 py-2 text-[13px]">
+                  <ArrowRight className="h-4 w-4 shrink-0 text-sky-400" />
+                  <span className="shrink-0 font-medium text-zinc-400">
+                    下一步：
+                  </span>
+                  {stageProgress.nextStage ? (
+                    <div className="flex min-w-0 items-center gap-1.5 truncate">
+                      <span className="shrink-0 font-semibold text-zinc-100">
+                        {stageProgress.nextStage.label}
+                      </span>
+                      {stageProgress.upcomingStages.length > 1 && (
+                        <span className="truncate text-xs text-zinc-500">
+                          {stageProgress.upcomingStages
+                            .slice(1, 3)
+                            .map((s) => `→ ${s.label}`)
+                            .join(" ")}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="truncate font-medium text-zinc-200">
+                      完成后汇总结果并自动回报主会话
+                    </span>
+                  )}
+                </div>
+              )}
           </div>
 
-          {/* Human interjection input */}
-          <div className="flex items-center gap-2 border-t border-zinc-800 bg-zinc-900/40 p-2.5">
-            <input
-              type="text"
-              value={boardInput}
-              onChange={(e) => setBoardInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  void handlePostMessage();
-                }
-              }}
-              placeholder="向板报留言（例：@orchestrator 优先修复单元测试）"
-              className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
-            />
-            <Button
-              onClick={() => void handlePostMessage()}
-              disabled={!boardInput.trim() || postingMessage}
-              className="inline-flex items-center gap-1 rounded-lg bg-zinc-100 px-2.5 py-1.5 text-xs font-medium text-zinc-900 transition hover:bg-zinc-200 disabled:opacity-40"
+          {/* Sub-Tabs: 流程与成员 | 共享板报 (N) */}
+          <div className="flex shrink-0 items-center gap-1 border-b border-zinc-800 bg-zinc-950 px-3.5 pt-2">
+            <button
+              type="button"
+              onClick={() => setSubTab("overview")}
+              className={cn(
+                "inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition",
+                subTab === "overview"
+                  ? "border-sky-400 text-zinc-100"
+                  : "border-transparent text-zinc-400 hover:text-zinc-200",
+              )}
             >
-              <Send className="h-3.5 w-3.5" />
-              发送
-            </Button>
+              <Layers className="h-4 w-4" />
+              <span>流程与成员</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("board")}
+              className={cn(
+                "inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition",
+                subTab === "board"
+                  ? "border-sky-400 text-zinc-100"
+                  : "border-transparent text-zinc-400 hover:text-zinc-200",
+              )}
+            >
+              <MessageSquareText className="h-4 w-4" />
+              <span>共享板报 ({detail.messages.length})</span>
+            </button>
           </div>
+
+          {/* Sub-tab Body */}
+          {subTab === "overview" ? (
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+              {/* 1. Vertical Stage Stepper */}
+              {stageProgress.stages.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+                    完整步骤清单
+                  </div>
+                  <ol className="space-y-0">
+                    {stageProgress.stages.map((stage, idx) => {
+                      const isLast = idx === stageProgress.stages.length - 1;
+                      const isNext = stageProgress.nextStage?.id === stage.id;
+                      const badge = stageStatusBadge(stage.status, isNext);
+                      return (
+                        <li key={stage.id} className="relative flex gap-3 pb-3.5 last:pb-0">
+                          {!isLast && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute left-2.5 top-6 h-[calc(100%-16px)] w-px bg-zinc-800"
+                            />
+                          )}
+                          <div className="relative z-10 mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-zinc-950">
+                            {stage.status === "done" ? (
+                              <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                            ) : stage.status === "in_progress" ? (
+                              <Loader2 className="h-5 w-5 animate-spin text-amber-400" />
+                            ) : stage.status === "failed" ? (
+                              <XCircle className="h-5 w-5 text-rose-400" />
+                            ) : stage.status === "skipped" ? (
+                              <Clock className="h-5 w-5 text-zinc-500" />
+                            ) : (
+                              <span
+                                className={cn(
+                                  "flex h-5 w-5 items-center justify-center rounded-full border text-xs font-mono",
+                                  isNext
+                                    ? "border-sky-500 text-sky-300"
+                                    : "border-zinc-700 text-zinc-500",
+                                )}
+                              >
+                                {idx + 1}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span
+                                className={cn(
+                                  "text-sm font-medium",
+                                  stage.status === "in_progress" || isNext
+                                    ? "text-zinc-100"
+                                    : stage.status === "done"
+                                      ? "text-zinc-200"
+                                      : "text-zinc-400",
+                                )}
+                              >
+                                {stage.label}
+                              </span>
+                              <span
+                                className={cn(
+                                  "rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset",
+                                  badge.className,
+                                )}
+                              >
+                                {badge.label}
+                              </span>
+                            </div>
+                            {stage.note && (
+                              <p className="mt-1 break-words text-xs leading-relaxed text-zinc-400">
+                                {stage.note}
+                              </p>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+              )}
+
+              {/* 2. Swarm Members Tree */}
+              <div className="space-y-2.5">
+                <div className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+                  蜂群成员 ({liveMembers.length})
+                </div>
+                <div className="space-y-2">
+                  {orchestratorMember && renderMemberCard(orchestratorMember)}
+                  {workerMembers.length > 0 && (
+                    <div className="ml-2.5 space-y-2 border-l-2 border-zinc-800 pl-3">
+                      {workerMembers.map((w) => renderMemberCard(w))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 3. Independent Subagents */}
+              {renderSubagentsSection()}
+            </div>
+          ) : (
+            /* Tab 2: Shared Message Board */
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
+                {loadingDetail && detail.messages.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-zinc-500">
+                    加载板报中...
+                  </div>
+                ) : (
+                  detail.messages.map((msg) => (
+                    <div
+                      key={msg.seq}
+                      className="space-y-2 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-3.5"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-zinc-500">
+                            #{msg.seq}
+                          </span>
+                          <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-xs font-medium text-zinc-200">
+                            @{msg.from}
+                          </span>
+                        </div>
+                        <span className="font-mono text-xs text-zinc-500">
+                          {formatTime(msg.timestamp)}
+                        </span>
+                      </div>
+                      <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-200">
+                        {renderHighlightedText(msg.text)}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 border-t border-zinc-800 bg-zinc-900/40 p-3">
+                <input
+                  type="text"
+                  value={boardInput}
+                  onChange={(e) => setBoardInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void handlePostMessage();
+                    }
+                  }}
+                  placeholder="向板报留言（例：@orchestrator 优先修复单元测试）"
+                  className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+                />
+                <Button
+                  onClick={() => void handlePostMessage()}
+                  disabled={!boardInput.trim() || postingMessage}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-2 text-sm font-medium text-zinc-900 transition hover:bg-zinc-200 disabled:opacity-40"
+                >
+                  <Send className="h-4 w-4" />
+                  发送
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
-        <div className="flex flex-1 items-center justify-center p-6 text-xs text-zinc-500">
-          {loadingDetail
-            ? "加载蜂群详情中..."
-            : linkedSubagents.length > 0
-              ? "点击上方子代理卡片查看其完整对话，或在对话中启动蜂群任务"
-              : "暂无活跃蜂群任务，可在对话中输入 /tdd-delivery 启动蜂群"}
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          {linkedSubagents.length > 0 ? (
+            <div className="space-y-4">
+              {renderSubagentsSection()}
+              <p className="text-xs text-zinc-500">
+                提示：点击子代理卡片可直接查看其完整对话；在主会话中输入{" "}
+                <code className="rounded bg-zinc-800 px-1 py-0.5 font-mono text-zinc-300">
+                  /tdd-delivery
+                </code>{" "}
+                可启动蜂群流水线。
+              </p>
+            </div>
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center gap-2 py-12 text-center text-sm text-zinc-500">
+              <Network className="h-6 w-6 text-zinc-600" />
+              <span>
+                {loadingDetail
+                  ? "加载蜂群详情中..."
+                  : "暂无活跃蜂群任务，可在对话中输入 /tdd-delivery 启动蜂群"}
+              </span>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -693,11 +1156,11 @@ export function SwarmDrawer({
         ) : runningCount > 0 ? (
           <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
         ) : (
-          <Network className="h-3.5 w-3.5 text-zinc-400" />
+          <Network className="h-4 w-4 text-zinc-400" />
         )}
         <span>蜂群</span>
         {badgeCount > 0 && (
-          <span className="rounded bg-zinc-800 px-1 py-0.2 font-mono text-[10px]">
+          <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-xs">
             {badgeCount}
           </span>
         )}
@@ -711,7 +1174,7 @@ export function SwarmDrawer({
               <Network className="h-4 w-4 text-sky-400" />
               蜂群与子代理协作面板
             </Dialog.Title>
-            <Dialog.Close className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100">
+            <Dialog.Close className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100">
               <X className="h-4 w-4" />
             </Dialog.Close>
           </div>

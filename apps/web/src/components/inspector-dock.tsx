@@ -29,9 +29,9 @@ export interface InspectorState {
 }
 
 const STORAGE_KEY = "squared_of_pi:inspector_dock";
-const MIN_WIDTH = 360;
-const MAX_WIDTH = 760;
-const DEFAULT_WIDTH = 480;
+const MIN_WIDTH = 400;
+const MAX_WIDTH = 900;
+const DEFAULT_WIDTH = 540;
 const VALID_TABS: readonly InspectorTab[] = ["diff", "swarm", "tasks", "tree"];
 
 function clampWidth(w: number): number {
@@ -216,22 +216,22 @@ export function InspectorDock({
       />
 
       {/* 4-tab bar + close button */}
-      <div className="flex h-12 shrink-0 items-center justify-between gap-1 border-b border-zinc-800/80 px-2">
-        <div className="flex min-w-0 items-center gap-1">
+      <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-zinc-800/80 px-2.5 py-2">
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
           <button
             type="button"
             onClick={() => onSelectTab("diff")}
             className={cn(
-              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition",
+              "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition",
               activeTab === "diff"
                 ? "bg-zinc-800 text-zinc-100"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
             )}
           >
-            <GitCompareArrows className="h-3.5 w-3.5 text-amber-400" />
+            <GitCompareArrows className="h-4 w-4 text-amber-400" />
             <span>Diff</span>
             {diffCount > 0 && (
-              <span className="rounded bg-amber-500/20 px-1 font-mono text-[10px] text-amber-300">
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-xs text-amber-300">
                 {diffCount}
               </span>
             )}
@@ -241,24 +241,24 @@ export function InspectorDock({
             type="button"
             onClick={() => onSelectTab("swarm")}
             className={cn(
-              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition",
+              "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition",
               activeTab === "swarm"
                 ? "bg-zinc-800 text-zinc-100"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
             )}
           >
             {waitingSwarms > 0 ? (
-              <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-amber-400" />
+              <span className="inline-flex h-2.5 w-2.5 animate-pulse rounded-full bg-amber-400" />
             ) : runningSwarms > 0 || runningSubagents > 0 ? (
-              <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+              <span className="inline-flex h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-400" />
             ) : (
-              <Network className="h-3.5 w-3.5 text-sky-400" />
+              <Network className="h-4 w-4 text-sky-400" />
             )}
             <span>蜂群</span>
             {activeSwarms > 0 && (
               <span
                 className={cn(
-                  "rounded px-1 font-mono text-[10px]",
+                  "rounded px-1.5 py-0.5 font-mono text-xs",
                   waitingSwarms > 0
                     ? "bg-amber-500/20 text-amber-200"
                     : "bg-emerald-500/20 text-emerald-200",
@@ -273,20 +273,20 @@ export function InspectorDock({
             type="button"
             onClick={() => onSelectTab("tasks")}
             className={cn(
-              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition",
+              "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition",
               activeTab === "tasks"
                 ? "bg-zinc-800 text-zinc-100"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
             )}
           >
             {runningTasks > 0 ? (
-              <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+              <span className="inline-flex h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-400" />
             ) : (
-              <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+              <Terminal className="h-4 w-4 text-emerald-400" />
             )}
             <span>任务</span>
             {runningTasks > 0 && (
-              <span className="rounded bg-emerald-500/20 px-1 font-mono text-[10px] text-emerald-200">
+              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-xs text-emerald-200">
                 {runningTasks}
               </span>
             )}
@@ -296,13 +296,13 @@ export function InspectorDock({
             type="button"
             onClick={() => onSelectTab("tree")}
             className={cn(
-              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition",
+              "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition",
               activeTab === "tree"
                 ? "bg-zinc-800 text-zinc-100"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
             )}
           >
-            <GitFork className="h-3.5 w-3.5 text-emerald-400" />
+            <GitFork className="h-4 w-4 text-emerald-400" />
             <span>分支树</span>
           </button>
         </div>
@@ -311,9 +311,9 @@ export function InspectorDock({
           type="button"
           onClick={onClose}
           aria-label="关闭检查器"
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
         >
-          <X className="h-4 w-4" />
+          <X className="h-4.5 w-4.5" />
         </button>
       </div>
 
