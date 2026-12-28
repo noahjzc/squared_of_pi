@@ -41,6 +41,7 @@ import { createRepoMapTool, createWowMapTool } from "@squared-of-pi/tools";
 import { expandHomeDir } from "./git-diff.js";
 import { logSessionInit } from "./logger.js";
 import { listMcpServers, updateUserMcpServer } from "./mcp-config.js";
+import { runManager } from "./run-manager.js";
 import {
   detectMultiProjectStack,
   detectWorkspaceStack,
@@ -438,6 +439,9 @@ loadPersistedWorkspaceState();
 
 async function disposeCachedSessions(): Promise<void> {
   for (const [id, entry] of sessionCache.entries()) {
+    if (runManager.isSessionRunning(id)) {
+      continue;
+    }
     await entry.session.abort();
     entry.session.dispose();
     sessionCache.delete(id);
@@ -621,7 +625,7 @@ export async function switchModel(
   resolvedModelName = `${cleanProvider}/${cleanModelId}`;
   savePersistedWorkspaceState();
 
-  if (sessionId) {
+  if (sessionId && !runManager.isSessionRunning(sessionId)) {
     const targetSession = await getOrOpenSession(sessionId);
     if (targetSession) {
       const targetModel = targetSession.modelRuntime.getModel(
@@ -634,7 +638,10 @@ export async function switchModel(
     }
   }
 
-  for (const entry of sessionCache.values()) {
+  for (const [id, entry] of sessionCache.entries()) {
+    if (runManager.isSessionRunning(id)) {
+      continue;
+    }
     const targetModel = entry.session.modelRuntime.getModel(
       cleanProvider,
       cleanModelId,
@@ -984,6 +991,7 @@ export function buildSessionSummary(session: AgentSession): SessionSummary {
     return role === "user" || role === "assistant";
   }).length;
 
+  const runState = runManager.getRunSummary(session.sessionId);
   return {
     id: session.sessionId,
     title: summarizeTitle(session.sessionName || firstText),
@@ -991,6 +999,7 @@ export function buildSessionSummary(session: AgentSession): SessionSummary {
     updatedAt: cached?.updatedAt ?? new Date().toISOString(),
     messageCount: userAndAssistantCount,
     cwd: session.sessionManager.getCwd() || getWorkspaceCwd(),
+    ...(runState ? { runState } : {}),
   };
 }
 
@@ -1058,6 +1067,7 @@ export async function listSessions(): Promise<SessionSummary[]> {
 
   const byId = new Map<string, SessionSummary>();
   for (const info of persisted) {
+    const runState = runManager.getRunSummary(info.id);
     byId.set(info.id, {
       id: info.id,
       title: summarizeTitle(info.name || info.firstMessage),
@@ -1065,6 +1075,7 @@ export async function listSessions(): Promise<SessionSummary[]> {
       updatedAt: info.modified.toISOString(),
       messageCount: info.messageCount,
       ...(info.cwd ? { cwd: info.cwd } : {}),
+      ...(runState ? { runState } : {}),
     });
   }
 
@@ -1083,6 +1094,7 @@ export async function listSessions(): Promise<SessionSummary[]> {
           live.updatedAt > existing.updatedAt
             ? live.updatedAt
             : existing.updatedAt,
+        ...(live.runState ? { runState: live.runState } : {}),
       });
     }
   }
@@ -1123,11 +1135,19 @@ export async function getSessionDetail(
   const session = await getOrOpenSession(sessionId);
   if (!session) return null;
   syncWorkspaceToSession(session);
+  const allMessages = extractChatMessages(session);
+  const committedCount = runManager.getCommittedMessageCount(sessionId);
+  const activeRun = runManager.getActiveRunSnapshot(sessionId);
+  const messages =
+    committedCount !== undefined
+      ? allMessages.slice(0, committedCount)
+      : allMessages;
   return {
     session: buildSessionSummary(session),
-    messages: extractChatMessages(session),
+    messages,
     contextUsage: getSessionContextUsage(session),
     latestCompaction: getLatestCompactionInfo(session),
+    ...(activeRun ? { activeRun } : {}),
   };
 }
 
@@ -1280,6 +1300,9 @@ export async function navigateSessionTree(
   targetId: string,
   summarize = false,
 ): Promise<NavigateTreeResponse | null> {
+  if (runManager.isSessionRunning(sessionId)) {
+    throw new Error("当前会话正在后台运行，请先停止后再切换分支");
+  }
   const session = await getOrOpenSession(sessionId);
   if (!session) return null;
 
@@ -1309,6 +1332,9 @@ export async function compactSession(
   sessionId: string,
   instructions?: string,
 ): Promise<CompactResponse> {
+  if (runManager.isSessionRunning(sessionId)) {
+    throw new Error("当前会话正在后台运行，请等待完成或停止后再压缩");
+  }
   const session = await getOrOpenSession(sessionId);
   if (!session) {
     throw new Error("Session not found");
@@ -1331,6 +1357,11 @@ export async function compactSession(
 }
 
 export async function deleteSession(sessionId: string): Promise<boolean> {
+  if (runManager.isSessionRunning(sessionId)) {
+    await runManager.abortSessionRun(sessionId);
+  }
+  runManager.clearSessionRun(sessionId);
+
   const cached = sessionCache.get(sessionId);
   let filePath = cached?.session.sessionFile;
 
@@ -1410,3 +1441,10 @@ export async function getRuntimeStatus(): Promise<{
     sessionDir: getSessionDir(),
   };
 }
+
+runManager.configureHooks({
+  extractMessages: (session) => extractChatMessages(session as AgentSession),
+  formatToolArgs,
+  formatToolResult,
+  touchSession,
+});

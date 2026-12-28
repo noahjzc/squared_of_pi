@@ -3,11 +3,12 @@ import { serve } from "@hono/node-server";
 import type {
   ChatRequest,
   ChatStreamEvent,
-  ChatStreamPhase,
   CompactRequest,
   GitRevertRequest,
+  GlobalRunEvent,
   HealthResponse,
   NavigateTreeRequest,
+  StartChatResponse,
   UpdateMcpServerRequest,
   UpdateModelRequest,
   UpdateSkillsRequest,
@@ -20,14 +21,11 @@ import {
   listDirectoryChildren,
   revertProjectFile,
 } from "./git-diff.js";
-import { createChatRunLogger } from "./logger.js";
 import {
   buildSessionSummary,
   compactSession,
   createNewSession,
   deleteSession,
-  formatToolArgs,
-  formatToolResult,
   getOrOpenSession,
   getRuntimeStatus,
   getSessionDetail,
@@ -42,10 +40,10 @@ import {
   navigateSessionTree,
   setWorkspaceProjects,
   switchModel,
-  touchSession,
   updateWorkspaceMcpServer,
   updateWorkspaceSkills,
 } from "./pi-runtime.js";
+import { RunConflictError, runManager } from "./run-manager.js";
 
 const app = new Hono();
 
@@ -242,8 +240,138 @@ app.post("/api/sessions/:id/navigate", async (c) => {
   }
 });
 
-app.post("/api/chat", async (c) => {
-  const body = (await c.req.json()) as Partial<ChatRequest>;
+app.get("/api/events", (c) => {
+  return streamSSE(c, async (stream) => {
+    let closed = false;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let writeQueue = Promise.resolve();
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+
+    const stopHeartbeat = () => {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    };
+
+    const send = (event: GlobalRunEvent) => {
+      if (closed) return;
+      writeQueue = writeQueue.then(async () => {
+        if (closed) return;
+        try {
+          await stream.writeSSE({
+            event: event.type,
+            data: JSON.stringify(event),
+          });
+        } catch {
+          closed = true;
+          stopHeartbeat();
+          resolveDone();
+        }
+      });
+    };
+
+    const unsubscribe = runManager.subscribeGlobalRuns((event) => {
+      send(event);
+    });
+
+    stream.onAbort(() => {
+      closed = true;
+      stopHeartbeat();
+      unsubscribe();
+      resolveDone();
+    });
+
+    heartbeatTimer = setInterval(() => {
+      send({ type: "ping" });
+    }, 15_000);
+
+    send({ type: "ping" });
+
+    try {
+      await donePromise;
+    } finally {
+      closed = true;
+      stopHeartbeat();
+      unsubscribe();
+    }
+  });
+});
+
+app.get("/api/sessions/:id/stream", (c) => {
+  const sessionId = c.req.param("id");
+  return streamSSE(c, async (stream) => {
+    let closed = false;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let writeQueue = Promise.resolve();
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+
+    const stopHeartbeat = () => {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    };
+
+    const send = (event: ChatStreamEvent, finishAfter = false) => {
+      if (closed) return;
+      writeQueue = writeQueue.then(async () => {
+        if (closed) return;
+        try {
+          await stream.writeSSE({
+            event: event.type,
+            data: JSON.stringify(event),
+          });
+        } catch {
+          closed = true;
+          stopHeartbeat();
+          resolveDone();
+          return;
+        }
+        if (finishAfter) {
+          resolveDone();
+        }
+      });
+    };
+
+    let unsubscribe: () => void = () => {};
+
+    // Disconnecting SSE ONLY detaches this viewer; it NEVER aborts the run.
+    stream.onAbort(() => {
+      closed = true;
+      stopHeartbeat();
+      unsubscribe();
+      resolveDone();
+    });
+
+    heartbeatTimer = setInterval(() => {
+      send({ type: "ping" });
+    }, 15_000);
+
+    unsubscribe = runManager.attachSessionStream(sessionId, (event) => {
+      const isTerminal = event.type === "done" || event.type === "error";
+      send(event, isTerminal);
+    });
+
+    try {
+      await donePromise;
+      await writeQueue;
+    } finally {
+      closed = true;
+      stopHeartbeat();
+      unsubscribe();
+    }
+  });
+});
+
+app.post("/api/chat/start", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Partial<ChatRequest>;
   const prompt = body.prompt?.trim();
   if (!prompt) {
     return c.json({ error: "prompt is required" }, 400);
@@ -257,19 +385,60 @@ app.post("/api/chat", async (c) => {
     session = created.session;
   }
 
-  const runId = Math.random().toString(36).slice(2, 8);
-  const logger = createChatRunLogger(runId);
+  try {
+    const runId = runManager.startRun(session, prompt);
+    const payload: StartChatResponse = {
+      session: buildSessionSummary(session),
+      runId,
+    };
+    return c.json(payload, 202);
+  } catch (err) {
+    if (err instanceof RunConflictError) {
+      return c.json({ error: err.message }, 409);
+    }
+    const message =
+      err instanceof Error ? err.message : "Failed to start chat run";
+    return c.json({ error: message }, 500);
+  }
+});
 
-  logger.logPrompt({
-    prompt,
-    model: session.model ? `${session.model.provider}/${session.model.id}` : null,
-    historyCount: session.messages.length,
-  });
+app.post("/api/chat", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Partial<ChatRequest>;
+  const prompt = body.prompt?.trim();
+  if (!prompt) {
+    return c.json({ error: "prompt is required" }, 400);
+  }
+
+  let session = body.sessionId
+    ? await getOrOpenSession(body.sessionId)
+    : null;
+  if (!session) {
+    const created = await createNewSession();
+    session = created.session;
+  }
+
+  try {
+    runManager.startRun(session, prompt);
+  } catch (err) {
+    if (err instanceof RunConflictError) {
+      return c.json({ error: err.message }, 409);
+    }
+    const message =
+      err instanceof Error ? err.message : "Failed to start chat run";
+    return c.json({ error: message }, 500);
+  }
+
+  const sessionId = session.sessionId;
+  const sessionSummary = buildSessionSummary(session);
 
   return streamSSE(c, async (stream) => {
     let closed = false;
-    let aborted = false;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let writeQueue = Promise.resolve();
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
 
     const stopHeartbeat = () => {
       if (heartbeatTimer !== null) {
@@ -278,115 +447,50 @@ app.post("/api/chat", async (c) => {
       }
     };
 
-    const send = async (event: ChatStreamEvent) => {
+    const send = (event: ChatStreamEvent, finishAfter = false) => {
       if (closed) return;
-      try {
-        await stream.writeSSE({
-          event: event.type,
-          data: JSON.stringify(event),
-        });
-      } catch {
-        closed = true;
-        stopHeartbeat();
-      }
-    };
-
-    let lastPhase: ChatStreamPhase | null = null;
-    let lastDetail: string | undefined;
-    const emitPhase = (phase: ChatStreamPhase, detail?: string) => {
-      if (lastPhase === phase && lastDetail === detail) return;
-      lastPhase = phase;
-      lastDetail = detail;
-      void send({
-        type: "status",
-        phase,
-        ...(detail ? { detail } : {}),
+      writeQueue = writeQueue.then(async () => {
+        if (closed) return;
+        try {
+          await stream.writeSSE({
+            event: event.type,
+            data: JSON.stringify(event),
+          });
+        } catch {
+          closed = true;
+          stopHeartbeat();
+          resolveDone();
+          return;
+        }
+        if (finishAfter) {
+          resolveDone();
+        }
       });
     };
 
+    let unsubscribe: () => void = () => {};
+
     stream.onAbort(() => {
       closed = true;
-      aborted = true;
       stopHeartbeat();
-      void session.abort();
+      unsubscribe();
+      resolveDone();
     });
 
     heartbeatTimer = setInterval(() => {
-      void send({ type: "ping" });
+      send({ type: "ping" });
     }, 15_000);
 
-    await send({
-      type: "session_ready",
-      session: buildSessionSummary(session),
-    });
+    send({ type: "session_ready", session: sessionSummary });
 
-    const unsubscribe = session.subscribe((event) => {
-      logger.logEvent(event);
-
-      if (event.type === "message_update") {
-        const ame = event.assistantMessageEvent;
-        if (ame.type === "thinking_start") {
-          emitPhase("thinking");
-        } else if (ame.type === "thinking_delta") {
-          emitPhase("thinking");
-          void send({
-            type: "thinking_delta",
-            delta: ame.delta,
-          });
-        } else if (ame.type === "text_start") {
-          emitPhase("responding");
-        } else if (ame.type === "text_delta") {
-          emitPhase("responding");
-          void send({
-            type: "text_delta",
-            delta: ame.delta,
-          });
-        }
-      } else if (event.type === "tool_execution_start") {
-        emitPhase("tool", event.toolName);
-        void send({
-          type: "tool_start",
-          toolCallId: event.toolCallId,
-          toolName: event.toolName,
-          args: formatToolArgs(event.args),
-        });
-      } else if (event.type === "tool_execution_end") {
-        void send({
-          type: "tool_end",
-          toolCallId: event.toolCallId,
-          toolName: event.toolName,
-          isError: event.isError,
-          result: formatToolResult(event.result),
-          durationMs: event.durationMs,
-        });
-      } else if (event.type === "compaction_start") {
-        emitPhase("compacting", event.reason);
-      } else if (event.type === "auto_retry_start") {
-        emitPhase(
-          "retrying",
-          `第 ${event.attempt}/${event.maxAttempts} 次重试...`,
-        );
-      } else if (event.type === "message_end") {
-        const msg = event.message as Record<string, unknown>;
-        if (msg.role === "assistant" && msg.stopReason === "error") {
-          const message =
-            typeof msg.errorMessage === "string" && msg.errorMessage
-              ? msg.errorMessage
-              : "Model request returned stopReason=error";
-          void send({ type: "error", message });
-        }
-      }
+    unsubscribe = runManager.attachSessionStream(sessionId, (event) => {
+      const isTerminal = event.type === "done" || event.type === "error";
+      send(event, isTerminal);
     });
 
     try {
-      await session.prompt(prompt);
-      touchSession(session.sessionId);
-      await send({ type: "done", aborted });
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Failed to run agent prompt";
-      logger.logError(message);
-      await send({ type: "error", message });
+      await donePromise;
+      await writeQueue;
     } finally {
       closed = true;
       stopHeartbeat();
@@ -402,9 +506,12 @@ app.post("/api/chat/abort", async (c) => {
   if (!body.sessionId) {
     return c.json({ ok: false, error: "sessionId is required" }, 400);
   }
-  const session = await getOrOpenSession(body.sessionId);
-  if (session) {
-    await session.abort();
+  const abortedRun = await runManager.abortSessionRun(body.sessionId);
+  if (!abortedRun) {
+    const session = await getOrOpenSession(body.sessionId);
+    if (session) {
+      await session.abort();
+    }
   }
   return c.json({ ok: true });
 });

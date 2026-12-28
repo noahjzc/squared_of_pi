@@ -43,7 +43,11 @@ import {
   updateWorkspace,
   updateWorkspaceSkills,
 } from "@/lib/sessions-api";
-import { streamChat } from "@/lib/sse";
+import {
+  attachSessionStream,
+  startChatRun,
+  subscribeGlobalRunEvents,
+} from "@/lib/sse";
 import { cn } from "@/lib/utils";
 import type {
   ChatMessage,
@@ -113,7 +117,20 @@ export function App() {
     detail?: string;
   } | null>(null);
   const [isLoadingSession, setIsLoadingSession] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
+  const [unreadResults, setUnreadResults] = useState<
+    Record<string, "done" | "error">
+  >({});
+
+  const activeSessionIdRef = useRef<string | null>(null);
+  const viewerAbortRef = useRef<AbortController | null>(null);
+  const committedMessagesRef = useRef<ChatMessage[]>([]);
+  const liveAssistantIdRef = useRef<string | null>(null);
+
+  const detachViewer = useCallback(() => {
+    viewerAbortRef.current?.abort();
+    viewerAbortRef.current = null;
+    liveAssistantIdRef.current = null;
+  }, []);
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -172,16 +189,228 @@ export function App() {
     }
   }, []);
 
+  const attachToSessionStream = useCallback(
+    async (sessionId: string) => {
+      detachViewer();
+      const controller = new AbortController();
+      viewerAbortRef.current = controller;
+      setIsStreaming(true);
+
+      try {
+        await attachSessionStream(
+          sessionId,
+          (event) => {
+            if (
+              controller.signal.aborted ||
+              activeSessionIdRef.current !== sessionId
+            ) {
+              return;
+            }
+            if (event.type === "ping") return;
+            if (event.type === "status") {
+              setStreamPhase({ phase: event.phase, detail: event.detail });
+              return;
+            }
+            if (event.type === "run_snapshot") {
+              liveAssistantIdRef.current = event.assistant.id;
+              setStreamPhase(
+                event.phase
+                  ? { phase: event.phase, detail: event.detail }
+                  : null,
+              );
+              const userMsg: ChatMessage = {
+                id: `run-${event.runId}-user`,
+                role: "user",
+                content: event.userPrompt,
+              };
+              setMessages([
+                ...committedMessagesRef.current,
+                userMsg,
+                event.assistant,
+              ]);
+              return;
+            }
+            if (event.type === "done") {
+              setStreamPhase(null);
+              return;
+            }
+            if (event.type === "session_ready") {
+              return;
+            }
+
+            setMessages((prev) => {
+              const targetId = liveAssistantIdRef.current;
+              let targetIdx = targetId
+                ? prev.findIndex((m) => m.id === targetId)
+                : -1;
+              if (targetIdx === -1) {
+                for (let i = prev.length - 1; i >= 0; i--) {
+                  if (prev[i]?.role === "assistant") {
+                    targetIdx = i;
+                    break;
+                  }
+                }
+              }
+              if (targetIdx === -1) return prev;
+
+              return prev.map((msg, idx) => {
+                if (idx !== targetIdx) return msg;
+                if (event.type === "thinking_delta") {
+                  return {
+                    ...msg,
+                    thinking: (msg.thinking ?? "") + event.delta,
+                  };
+                }
+                if (event.type === "text_delta") {
+                  return { ...msg, content: msg.content + event.delta };
+                }
+                if (event.type === "tool_start") {
+                  return {
+                    ...msg,
+                    tools: [
+                      ...(msg.tools ?? []),
+                      {
+                        toolCallId: event.toolCallId,
+                        toolName: event.toolName,
+                        status: "running",
+                        args: event.args,
+                      },
+                    ],
+                  };
+                }
+                if (event.type === "tool_end") {
+                  return {
+                    ...msg,
+                    tools: (msg.tools ?? []).map((t) =>
+                      t.toolCallId === event.toolCallId
+                        ? {
+                            ...t,
+                            status: event.isError ? "error" : "done",
+                            result: event.result,
+                            durationMs: event.durationMs,
+                          }
+                        : t,
+                    ),
+                  };
+                }
+                if (event.type === "error") {
+                  setStreamPhase(null);
+                  return { ...msg, error: event.message };
+                }
+                return msg;
+              });
+            });
+          },
+          controller.signal,
+        );
+      } catch (err) {
+        if (
+          !controller.signal.aborted &&
+          activeSessionIdRef.current === sessionId &&
+          (err as Error).name !== "AbortError"
+        ) {
+          const message = err instanceof Error ? err.message : "Unknown error";
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (!last || last.role !== "assistant") return prev;
+            return [
+              ...prev.slice(0, -1),
+              { ...last, error: message },
+            ];
+          });
+        }
+      } finally {
+        if (viewerAbortRef.current === controller) {
+          viewerAbortRef.current = null;
+          liveAssistantIdRef.current = null;
+          setIsStreaming(false);
+          setStreamPhase(null);
+
+          if (
+            !controller.signal.aborted &&
+            activeSessionIdRef.current === sessionId
+          ) {
+            await Promise.all([refreshSessions(), loadGitDiff()]);
+            try {
+              const detail = await fetchSessionDetail(sessionId);
+              if (
+                activeSessionIdRef.current === sessionId &&
+                !detail.activeRun
+              ) {
+                committedMessagesRef.current = detail.messages;
+                setMessages((prev) => {
+                  // Preserve transient client error card if backend has no error stored
+                  const prevLast = prev[prev.length - 1];
+                  if (
+                    prevLast?.role === "assistant" &&
+                    prevLast.error &&
+                    !detail.messages[detail.messages.length - 1]?.error
+                  ) {
+                    return prev;
+                  }
+                  return detail.messages;
+                });
+                setContextUsage(detail.contextUsage);
+                setLatestCompaction(detail.latestCompaction);
+              }
+            } catch {
+              // ignore transient detail refresh failure
+            }
+          }
+        }
+      }
+    },
+    [detachViewer, refreshSessions, loadGitDiff],
+  );
+
   const handleSelectSession = useCallback(
     async (id: string) => {
+      detachViewer();
+      activeSessionIdRef.current = id;
       setActiveSessionId(id);
+      setIsStreaming(false);
+      setStreamPhase(null);
       setCompactNotice(null);
+      setUnreadResults((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       setIsLoadingSession(true);
       try {
         const detail = await fetchSessionDetail(id);
-        setMessages(detail.messages);
+        if (activeSessionIdRef.current !== id) return;
+
+        committedMessagesRef.current = detail.messages;
         setContextUsage(detail.contextUsage);
         setLatestCompaction(detail.latestCompaction);
+
+        if (detail.activeRun) {
+          liveAssistantIdRef.current = detail.activeRun.assistant.id;
+          const userMsg: ChatMessage = {
+            id: `run-${detail.activeRun.runId}-user`,
+            role: "user",
+            content: detail.activeRun.userPrompt,
+          };
+          setMessages([
+            ...detail.messages,
+            userMsg,
+            detail.activeRun.assistant,
+          ]);
+          setStreamPhase(
+            detail.activeRun.phase
+              ? {
+                  phase: detail.activeRun.phase,
+                  detail: detail.activeRun.detail,
+                }
+              : null,
+          );
+          void attachToSessionStream(id);
+        } else {
+          setMessages(detail.messages);
+        }
+
         await Promise.all([
           loadHealth(),
           loadWorkspaceSkills(),
@@ -189,14 +418,25 @@ export function App() {
           loadGitDiff(),
         ]);
       } catch {
+        if (activeSessionIdRef.current !== id) return;
+        committedMessagesRef.current = [];
         setMessages([]);
         setContextUsage(null);
         setLatestCompaction(null);
       } finally {
-        setIsLoadingSession(false);
+        if (activeSessionIdRef.current === id) {
+          setIsLoadingSession(false);
+        }
       }
     },
-    [loadHealth, loadWorkspaceSkills, loadMcpServers, loadGitDiff],
+    [
+      detachViewer,
+      attachToSessionStream,
+      loadHealth,
+      loadWorkspaceSkills,
+      loadMcpServers,
+      loadGitDiff,
+    ],
   );
 
   useEffect(() => {
@@ -211,6 +451,45 @@ export function App() {
         void handleSelectSession(latest.id);
       }
     });
+
+    const globalController = new AbortController();
+    const unsubscribeGlobal = subscribeGlobalRunEvents((event) => {
+      if (event.type !== "run_update") return;
+      const { sessionId, runState } = event;
+
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? { ...s, runState } : s)),
+      );
+
+      if (
+        runState.status === "done" ||
+        runState.status === "error" ||
+        runState.status === "aborted"
+      ) {
+        if (
+          sessionId !== activeSessionIdRef.current &&
+          (runState.status === "done" || runState.status === "error")
+        ) {
+          setUnreadResults((prev) => ({
+            ...prev,
+            [sessionId]: runState.status as "done" | "error",
+          }));
+        }
+        void refreshSessions();
+        if (
+          sessionId === activeSessionIdRef.current &&
+          !viewerAbortRef.current
+        ) {
+          void Promise.all([syncSessionMetadata(sessionId), loadGitDiff()]);
+        }
+      }
+    }, globalController.signal);
+
+    return () => {
+      unsubscribeGlobal();
+      globalController.abort();
+      detachViewer();
+    };
   }, [
     loadHealth,
     loadWorkspaceSkills,
@@ -218,6 +497,8 @@ export function App() {
     loadGitDiff,
     refreshSessions,
     handleSelectSession,
+    syncSessionMetadata,
+    detachViewer,
   ]);
 
   const handleSwitchWorkspace = async (projects: string[]) => {
@@ -295,19 +576,39 @@ export function App() {
   };
 
   const handleCreateSession = async () => {
-    if (isStreaming || isCompacting) return;
+    if (isCompacting) return;
+    detachViewer();
     const created = await createSession();
     setSessions((prev) => [created, ...prev]);
+    activeSessionIdRef.current = created.id;
     setActiveSessionId(created.id);
+    committedMessagesRef.current = [];
     setMessages([]);
+    setIsStreaming(false);
+    setStreamPhase(null);
     setContextUsage(null);
     setLatestCompaction(null);
     setCompactNotice(null);
   };
 
   const handleDeleteSession = async (id: string) => {
-    if (isStreaming || isCompacting) return;
+    if (isCompacting) return;
+    const target = sessions.find((s) => s.id === id);
+    if (target?.runState?.status === "running") return;
+
+    if (activeSessionId === id) {
+      detachViewer();
+      setIsStreaming(false);
+      setStreamPhase(null);
+    }
+
     await deleteSessionById(id);
+    setUnreadResults((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     const nextList = sessions.filter((s) => s.id !== id);
     setSessions(nextList);
 
@@ -316,7 +617,9 @@ export function App() {
       if (next) {
         await handleSelectSession(next.id);
       } else {
+        activeSessionIdRef.current = null;
         setActiveSessionId(null);
+        committedMessagesRef.current = [];
         setMessages([]);
         setContextUsage(null);
         setLatestCompaction(null);
@@ -349,7 +652,6 @@ export function App() {
   };
 
   const handleStop = () => {
-    abortRef.current?.abort();
     if (activeSessionId) {
       void fetch("/api/chat/abort", {
         method: "POST",
@@ -364,122 +666,58 @@ export function App() {
     if (!prompt || isStreaming || isCompacting) return;
 
     setCompactNotice(null);
+    if (overridePrompt === undefined) {
+      setInput("");
+    }
 
-    const userMsg: ChatMessage = {
-      id: crypto.randomUUID(),
+    const baseMessages = activeSessionId ? messages : [];
+    const tempUserId = crypto.randomUUID();
+    const tempAssistantId = crypto.randomUUID();
+    const optimisticUser: ChatMessage = {
+      id: tempUserId,
       role: "user",
       content: prompt,
     };
-    const assistantId = crypto.randomUUID();
-    const assistantMsg: ChatMessage = {
-      id: assistantId,
+    const optimisticAssistant: ChatMessage = {
+      id: tempAssistantId,
       role: "assistant",
       content: "",
       tools: [],
     };
 
-    if (overridePrompt === undefined) {
-      setInput("");
-    }
-    setMessages((prev) => [...prev, userMsg, assistantMsg]);
+    committedMessagesRef.current = baseMessages;
+    liveAssistantIdRef.current = tempAssistantId;
+    setMessages([...baseMessages, optimisticUser, optimisticAssistant]);
     setIsStreaming(true);
     setStreamPhase(null);
 
-    const controller = new AbortController();
-    abortRef.current = controller;
-    let currentSessionId = activeSessionId;
-
     try {
-      await streamChat(
-        { sessionId: activeSessionId ?? undefined, prompt },
-        (event) => {
-          if (event.type === "ping") return;
-          if (event.type === "status") {
-            setStreamPhase({ phase: event.phase, detail: event.detail });
-            return;
-          }
-          if (event.type === "done") {
-            setStreamPhase(null);
-            return;
-          }
-          if (event.type === "session_ready") {
-            currentSessionId = event.session.id;
-            setActiveSessionId(event.session.id);
-            setSessions((prev) => {
-              const exists = prev.some((s) => s.id === event.session.id);
-              return exists ? prev : [event.session, ...prev];
-            });
-            return;
-          }
+      const started = await startChatRun({
+        sessionId: activeSessionId ?? undefined,
+        prompt,
+      });
 
-          setMessages((prev) =>
-            prev.map((msg) => {
-              if (msg.id !== assistantId) return msg;
-              if (event.type === "thinking_delta") {
-                return {
-                  ...msg,
-                  thinking: (msg.thinking ?? "") + event.delta,
-                };
-              }
-              if (event.type === "text_delta") {
-                return { ...msg, content: msg.content + event.delta };
-              }
-              if (event.type === "tool_start") {
-                return {
-                  ...msg,
-                  tools: [
-                    ...(msg.tools ?? []),
-                    {
-                      toolCallId: event.toolCallId,
-                      toolName: event.toolName,
-                      status: "running",
-                      args: event.args,
-                    },
-                  ],
-                };
-              }
-              if (event.type === "tool_end") {
-                return {
-                  ...msg,
-                  tools: (msg.tools ?? []).map((t) =>
-                    t.toolCallId === event.toolCallId
-                      ? {
-                          ...t,
-                          status: event.isError ? "error" : "done",
-                          result: event.result,
-                          durationMs: event.durationMs,
-                        }
-                      : t,
-                  ),
-                };
-              }
-              if (event.type === "error") {
-                setStreamPhase(null);
-                return { ...msg, error: event.message };
-              }
-              return msg;
-            }),
-          );
-        },
-        controller.signal,
-      );
+      const sessionId = started.session.id;
+      activeSessionIdRef.current = sessionId;
+      setActiveSessionId(sessionId);
+      setSessions((prev) => {
+        const exists = prev.some((s) => s.id === sessionId);
+        return exists
+          ? prev.map((s) => (s.id === sessionId ? started.session : s))
+          : [started.session, ...prev];
+      });
+
+      await attachToSessionStream(sessionId);
     } catch (err) {
-      if ((err as Error).name !== "AbortError") {
-        const message = err instanceof Error ? err.message : "Unknown error";
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === assistantId ? { ...msg, error: message } : msg,
-          ),
-        );
-      }
-    } finally {
-      abortRef.current = null;
+      const message = err instanceof Error ? err.message : "Unknown error";
       setIsStreaming(false);
       setStreamPhase(null);
-      await Promise.all([refreshSessions(), loadGitDiff()]);
-      if (currentSessionId) {
-        await syncSessionMetadata(currentSessionId);
-      }
+      liveAssistantIdRef.current = null;
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id === tempAssistantId ? { ...msg, error: message } : msg,
+        ),
+      );
     }
   };
 
@@ -496,7 +734,7 @@ export function App() {
       <SessionSidebar
         sessions={sessions}
         activeSessionId={activeSessionId}
-        disabled={isStreaming || isCompacting}
+        unreadResults={unreadResults}
         onCreate={() => void handleCreateSession()}
         onSelect={(id) => void handleSelectSession(id)}
         onDelete={(id) => void handleDeleteSession(id)}

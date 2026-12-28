@@ -180,6 +180,26 @@ export interface UpdateMcpServerRequest {
   exposure?: "direct" | "deferred";
 }
 
+export type SessionRunStatus = "running" | "done" | "error" | "aborted";
+
+export interface SessionRunSummary {
+  runId: string;
+  status: SessionRunStatus;
+  phase?: ChatStreamPhase;
+  detail?: string;
+  startedAt: string;
+  finishedAt?: string;
+  error?: string;
+}
+
+export interface ActiveRunSnapshot {
+  runId: string;
+  userPrompt: string;
+  assistant: ChatMessage;
+  phase?: ChatStreamPhase;
+  detail?: string;
+}
+
 export interface SessionSummary {
   id: string;
   title: string;
@@ -187,6 +207,7 @@ export interface SessionSummary {
   updatedAt: string;
   messageCount: number;
   cwd?: string;
+  runState?: SessionRunSummary;
 }
 
 export interface SessionContextUsage {
@@ -225,6 +246,7 @@ export interface SessionDetail {
   messages: ChatMessage[];
   contextUsage: SessionContextUsage | null;
   latestCompaction: CompactionSummaryInfo | null;
+  activeRun?: ActiveRunSnapshot;
 }
 
 export interface CompactRequest {
@@ -252,6 +274,14 @@ export type ChatStreamPhase =
 
 export type ChatStreamEvent =
   | { type: "session_ready"; session: SessionSummary }
+  | {
+      type: "run_snapshot";
+      runId: string;
+      userPrompt: string;
+      assistant: ChatMessage;
+      phase?: ChatStreamPhase;
+      detail?: string;
+    }
   | { type: "status"; phase: ChatStreamPhase; detail?: string }
   | { type: "ping" }
   | { type: "thinking_delta"; delta: string }
@@ -267,3 +297,12 @@ export type ChatStreamEvent =
     }
   | { type: "done"; aborted: boolean }
   | { type: "error"; message: string };
+
+export type GlobalRunEvent =
+  | { type: "run_update"; sessionId: string; runState: SessionRunSummary }
+  | { type: "ping" };
+
+export interface StartChatResponse {
+  session: SessionSummary;
+  runId: string;
+}

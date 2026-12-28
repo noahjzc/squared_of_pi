@@ -1,0 +1,392 @@
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type {
+  ActiveRunSnapshot,
+  ChatMessage,
+  ChatStreamEvent,
+  ChatStreamPhase,
+  GlobalRunEvent,
+  SessionRunStatus,
+  SessionRunSummary,
+} from "@squared-of-pi/shared";
+import { createChatRunLogger } from "./logger.js";
+
+export interface RunnableSession {
+  readonly sessionId: string;
+  readonly model?: { provider: string; id: string } | null;
+  readonly messages: ReadonlyArray<unknown>;
+  subscribe(listener: (event: AgentSessionEvent) => void): () => void;
+  prompt(text: string): Promise<void>;
+  abort(): Promise<void>;
+}
+
+export interface RunManagerHooks {
+  extractMessages: (session: RunnableSession) => ChatMessage[];
+  formatToolArgs: (args: unknown) => string | undefined;
+  formatToolResult: (result: unknown) => string | undefined;
+  touchSession?: (sessionId: string) => void;
+}
+
+export class RunConflictError extends Error {
+  constructor(sessionId: string) {
+    super(`Session ${sessionId} already has an active run`);
+    this.name = "RunConflictError";
+  }
+}
+
+interface ActiveRun {
+  runId: string;
+  sessionId: string;
+  session: RunnableSession;
+  userPrompt: string;
+  status: SessionRunStatus;
+  aborted: boolean;
+  phase?: ChatStreamPhase;
+  phaseDetail?: string;
+  startedAt: string;
+  finishedAt?: string;
+  error?: string;
+  draftAssistant: ChatMessage;
+  committedMessageCount: number;
+  subscribers: Set<(event: ChatStreamEvent) => void>;
+  completion: Promise<void>;
+}
+
+function cloneAssistantMessage(msg: ChatMessage): ChatMessage {
+  return {
+    ...msg,
+    ...(msg.tools ? { tools: msg.tools.map((t) => ({ ...t })) } : {}),
+  };
+}
+
+export class RunManager {
+  private readonly activeRuns = new Map<string, ActiveRun>();
+  private readonly globalSubscribers = new Set<
+    (event: GlobalRunEvent) => void
+  >();
+  private hooks: RunManagerHooks;
+
+  constructor(hooks?: Partial<RunManagerHooks>) {
+    this.hooks = {
+      extractMessages: hooks?.extractMessages ?? (() => []),
+      formatToolArgs: hooks?.formatToolArgs ?? (() => undefined),
+      formatToolResult: hooks?.formatToolResult ?? (() => undefined),
+      touchSession: hooks?.touchSession,
+    };
+  }
+
+  configureHooks(hooks: RunManagerHooks): void {
+    this.hooks = hooks;
+  }
+
+  isSessionRunning(sessionId: string): boolean {
+    return this.activeRuns.get(sessionId)?.status === "running";
+  }
+
+  getRunSummary(sessionId: string): SessionRunSummary | undefined {
+    const run = this.activeRuns.get(sessionId);
+    if (!run) return undefined;
+    return this.toRunSummary(run);
+  }
+
+  getActiveRunSnapshot(sessionId: string): ActiveRunSnapshot | undefined {
+    const run = this.activeRuns.get(sessionId);
+    if (!run || run.status !== "running") return undefined;
+    return {
+      runId: run.runId,
+      userPrompt: run.userPrompt,
+      assistant: cloneAssistantMessage(run.draftAssistant),
+      ...(run.phase ? { phase: run.phase } : {}),
+      ...(run.phaseDetail ? { detail: run.phaseDetail } : {}),
+    };
+  }
+
+  getCommittedMessageCount(sessionId: string): number | undefined {
+    const run = this.activeRuns.get(sessionId);
+    if (!run || run.status !== "running") return undefined;
+    return run.committedMessageCount;
+  }
+
+  clearSessionRun(sessionId: string): void {
+    const run = this.activeRuns.get(sessionId);
+    if (run) {
+      run.subscribers.clear();
+      this.activeRuns.delete(sessionId);
+    }
+  }
+
+  waitForRun(sessionId: string): Promise<void> | undefined {
+    return this.activeRuns.get(sessionId)?.completion;
+  }
+
+  subscribeGlobalRuns(listener: (event: GlobalRunEvent) => void): () => void {
+    this.globalSubscribers.add(listener);
+    return () => {
+      this.globalSubscribers.delete(listener);
+    };
+  }
+
+  startRun(session: RunnableSession, prompt: string): string {
+    const sessionId = session.sessionId;
+    const existing = this.activeRuns.get(sessionId);
+    if (existing && existing.status === "running") {
+      throw new RunConflictError(sessionId);
+    }
+
+    const runId = Math.random().toString(36).slice(2, 10);
+    const committedMessageCount = this.hooks.extractMessages(session).length;
+    const logger = createChatRunLogger(runId);
+
+    logger.logPrompt({
+      prompt,
+      model: session.model
+        ? `${session.model.provider}/${session.model.id}`
+        : null,
+      historyCount: session.messages.length,
+    });
+
+    const draftAssistant: ChatMessage = {
+      id: `run-${runId}-assistant`,
+      role: "assistant",
+      content: "",
+      tools: [],
+    };
+
+    let resolveCompletion!: () => void;
+    const completion = new Promise<void>((resolve) => {
+      resolveCompletion = resolve;
+    });
+
+    const run: ActiveRun = {
+      runId,
+      sessionId,
+      session,
+      userPrompt: prompt,
+      status: "running",
+      aborted: false,
+      startedAt: new Date().toISOString(),
+      draftAssistant,
+      committedMessageCount,
+      subscribers: new Set(),
+      completion,
+    };
+
+    this.activeRuns.set(sessionId, run);
+    this.emitGlobalRunUpdate(run);
+
+    const emitPhase = (phase: ChatStreamPhase, detail?: string) => {
+      if (run.phase === phase && run.phaseDetail === detail) return;
+      run.phase = phase;
+      run.phaseDetail = detail;
+      this.broadcastToRun(run, {
+        type: "status",
+        phase,
+        ...(detail ? { detail } : {}),
+      });
+      this.emitGlobalRunUpdate(run);
+    };
+
+    const unsubscribeSession = session.subscribe((event) => {
+      logger.logEvent(event);
+
+      if (event.type === "message_update") {
+        const ame = event.assistantMessageEvent;
+        if (ame.type === "thinking_start") {
+          emitPhase("thinking");
+        } else if (ame.type === "thinking_delta") {
+          emitPhase("thinking");
+          run.draftAssistant.thinking =
+            (run.draftAssistant.thinking ?? "") + ame.delta;
+          this.broadcastToRun(run, {
+            type: "thinking_delta",
+            delta: ame.delta,
+          });
+        } else if (ame.type === "text_start") {
+          emitPhase("responding");
+        } else if (ame.type === "text_delta") {
+          emitPhase("responding");
+          run.draftAssistant.content += ame.delta;
+          this.broadcastToRun(run, {
+            type: "text_delta",
+            delta: ame.delta,
+          });
+        }
+      } else if (event.type === "tool_execution_start") {
+        emitPhase("tool", event.toolName);
+        const args = this.hooks.formatToolArgs(event.args);
+        run.draftAssistant.tools = [
+          ...(run.draftAssistant.tools ?? []),
+          {
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+            status: "running",
+            args,
+          },
+        ];
+        this.broadcastToRun(run, {
+          type: "tool_start",
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          args,
+        });
+      } else if (event.type === "tool_execution_end") {
+        const result = this.hooks.formatToolResult(event.result);
+        run.draftAssistant.tools = (run.draftAssistant.tools ?? []).map((t) =>
+          t.toolCallId === event.toolCallId
+            ? {
+                ...t,
+                status: event.isError ? "error" : "done",
+                result,
+                durationMs: event.durationMs,
+              }
+            : t,
+        );
+        this.broadcastToRun(run, {
+          type: "tool_end",
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          isError: event.isError,
+          result,
+          durationMs: event.durationMs,
+        });
+      } else if (event.type === "compaction_start") {
+        emitPhase("compacting", event.reason);
+      } else if (event.type === "auto_retry_start") {
+        emitPhase(
+          "retrying",
+          `第 ${event.attempt}/${event.maxAttempts} 次重试...`,
+        );
+      } else if (event.type === "message_end") {
+        const msg = event.message as Record<string, unknown>;
+        if (msg.role === "assistant" && msg.stopReason === "error") {
+          const message =
+            typeof msg.errorMessage === "string" && msg.errorMessage
+              ? msg.errorMessage
+              : "Model request returned stopReason=error";
+          run.error = message;
+          run.draftAssistant.error = message;
+          this.broadcastToRun(run, { type: "error", message });
+        }
+      }
+    });
+
+    void (async () => {
+      try {
+        await session.prompt(prompt);
+        this.hooks.touchSession?.(sessionId);
+        run.status = run.aborted ? "aborted" : run.error ? "error" : "done";
+        run.finishedAt = new Date().toISOString();
+        run.phase = undefined;
+        run.phaseDetail = undefined;
+        this.broadcastToRun(run, { type: "done", aborted: run.aborted });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Failed to run agent prompt";
+        logger.logError(message);
+        run.error = message;
+        run.draftAssistant.error = message;
+        run.status = run.aborted ? "aborted" : "error";
+        run.finishedAt = new Date().toISOString();
+        run.phase = undefined;
+        run.phaseDetail = undefined;
+        this.broadcastToRun(run, { type: "error", message });
+      } finally {
+        unsubscribeSession();
+        run.subscribers.clear();
+        this.emitGlobalRunUpdate(run);
+        resolveCompletion();
+      }
+    })();
+
+    return runId;
+  }
+
+  /**
+   * Attach an SSE viewer to a session. Disconnecting the returned cleanup
+   * ONLY removes this subscriber and NEVER aborts the running session.
+   */
+  attachSessionStream(
+    sessionId: string,
+    listener: (event: ChatStreamEvent) => void,
+  ): () => void {
+    const run = this.activeRuns.get(sessionId);
+    if (!run) {
+      listener({ type: "done", aborted: false });
+      return () => {};
+    }
+
+    if (run.status === "running") {
+      listener({
+        type: "run_snapshot",
+        runId: run.runId,
+        userPrompt: run.userPrompt,
+        assistant: cloneAssistantMessage(run.draftAssistant),
+        ...(run.phase ? { phase: run.phase } : {}),
+        ...(run.phaseDetail ? { detail: run.phaseDetail } : {}),
+      });
+      run.subscribers.add(listener);
+      return () => {
+        run.subscribers.delete(listener);
+      };
+    }
+
+    if (run.status === "error") {
+      listener({
+        type: "error",
+        message: run.error ?? "Failed to run agent prompt",
+      });
+      return () => {};
+    }
+
+    listener({ type: "done", aborted: run.status === "aborted" });
+    return () => {};
+  }
+
+  async abortSessionRun(sessionId: string): Promise<boolean> {
+    const run = this.activeRuns.get(sessionId);
+    if (!run || run.status !== "running") {
+      return false;
+    }
+    run.aborted = true;
+    await run.session.abort();
+    return true;
+  }
+
+  private toRunSummary(run: ActiveRun): SessionRunSummary {
+    return {
+      runId: run.runId,
+      status: run.status,
+      ...(run.phase ? { phase: run.phase } : {}),
+      ...(run.phaseDetail ? { detail: run.phaseDetail } : {}),
+      startedAt: run.startedAt,
+      ...(run.finishedAt ? { finishedAt: run.finishedAt } : {}),
+      ...(run.error ? { error: run.error } : {}),
+    };
+  }
+
+  private broadcastToRun(run: ActiveRun, event: ChatStreamEvent): void {
+    for (const subscriber of Array.from(run.subscribers)) {
+      try {
+        subscriber(event);
+      } catch {
+        run.subscribers.delete(subscriber);
+      }
+    }
+  }
+
+  private emitGlobalRunUpdate(run: ActiveRun): void {
+    const payload: GlobalRunEvent = {
+      type: "run_update",
+      sessionId: run.sessionId,
+      runState: this.toRunSummary(run),
+    };
+    for (const subscriber of Array.from(this.globalSubscribers)) {
+      try {
+        subscriber(payload);
+      } catch {
+        this.globalSubscribers.delete(subscriber);
+      }
+    }
+  }
+}
+
+export const runManager = new RunManager();
