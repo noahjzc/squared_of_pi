@@ -25,6 +25,7 @@ import type {
   WorkspaceFilesResponse,
   WorkspaceResponse,
   WorkspaceSkillsResponse,
+  WorkflowPluginSummary,
 } from "@squared-of-pi/shared";
 
 export async function fetchSessions(): Promise<SessionSummary[]> {
@@ -294,6 +295,13 @@ export async function fetchSwarms(): Promise<SwarmSummary[]> {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as { swarms: SwarmSummary[] };
   return data.swarms;
+}
+
+export async function fetchWorkflows(): Promise<WorkflowPluginSummary[]> {
+  const res = await fetch("/api/workflows");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as { workflows: WorkflowPluginSummary[] };
+  return data.workflows;
 }
 
 export async function fetchSwarmDetail(id: string): Promise<SwarmDetail> {

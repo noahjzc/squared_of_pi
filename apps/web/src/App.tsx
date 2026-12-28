@@ -47,6 +47,7 @@ import {
   fetchSessionDetail,
   fetchSessions,
   fetchSwarms,
+  fetchWorkflows,
   fetchWorkspaceFiles,
   fetchWorkspaceSkills,
   killBackgroundTask,
@@ -79,6 +80,7 @@ import type {
   SwarmSummary,
   UpdateMcpServerRequest,
   UpdateSkillsRequest,
+  WorkflowPluginSummary,
   WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
 import {
@@ -144,16 +146,18 @@ interface SlashCommandItem {
   cmd: string;
   label: string;
   description: string;
+  badge?: string;
+  kind: "ui" | "workflow";
 }
 
-const SLASH_COMMANDS: readonly SlashCommandItem[] = [
-  { cmd: "/new", label: "/new", description: "新建一个空白会话" },
-  { cmd: "/compact", label: "/compact", description: "压缩当前会话上下文" },
-  { cmd: "/swarm", label: "/swarm", description: "打开右侧蜂群协作面板" },
-  { cmd: "/diff", label: "/diff", description: "打开右侧实时 Git Diff 面板" },
-  { cmd: "/tasks", label: "/tasks", description: "打开右侧后台任务面板" },
-  { cmd: "/tree", label: "/tree", description: "打开右侧会话分支树面板" },
-  { cmd: "/clear", label: "/clear", description: "清空当前输入框与附件" },
+const BUILTIN_SLASH_COMMANDS: readonly SlashCommandItem[] = [
+  { cmd: "/new", label: "/new", description: "新建一个空白会话", kind: "ui" },
+  { cmd: "/compact", label: "/compact", description: "压缩当前会话上下文", kind: "ui" },
+  { cmd: "/swarm", label: "/swarm", description: "打开右侧蜂群协作面板", kind: "ui" },
+  { cmd: "/diff", label: "/diff", description: "打开右侧实时 Git Diff 面板", kind: "ui" },
+  { cmd: "/tasks", label: "/tasks", description: "打开右侧后台任务面板", kind: "ui" },
+  { cmd: "/tree", label: "/tree", description: "打开右侧会话分支树面板", kind: "ui" },
+  { cmd: "/clear", label: "/clear", description: "清空当前输入框与附件", kind: "ui" },
 ];
 
 function loadSidebarOpen(): boolean {
@@ -220,6 +224,7 @@ export function App() {
     BackgroundTaskSummary[]
   >([]);
   const [swarms, setSwarms] = useState<SwarmSummary[]>([]);
+  const [workflows, setWorkflows] = useState<WorkflowPluginSummary[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -335,6 +340,15 @@ export function App() {
       setSwarms(list);
     } catch {
       // ignore transient swarm fetch failure
+    }
+  }, []);
+
+  const loadWorkflows = useCallback(async () => {
+    try {
+      const list = await fetchWorkflows();
+      setWorkflows(list);
+    } catch {
+      // ignore transient workflow fetch failure
     }
   }, []);
 
@@ -607,6 +621,7 @@ export function App() {
     void loadGitDiff();
     void loadBackgroundTasks();
     void loadSwarms();
+    void loadWorkflows();
 
     void refreshSessions().then((list) => {
       const latest = list[0];
@@ -722,6 +737,7 @@ export function App() {
     loadGitDiff,
     loadBackgroundTasks,
     loadSwarms,
+    loadWorkflows,
     refreshSessions,
     handleSelectSession,
     attachToSessionStream,
@@ -919,6 +935,17 @@ export function App() {
     return () => mq.removeEventListener("change", handler);
   }, [displaySettings.theme]);
 
+  const allSlashCommands = useMemo<SlashCommandItem[]>(() => {
+    const workflowCommands: SlashCommandItem[] = workflows.map((wf) => ({
+      cmd: `/${wf.id}`,
+      label: wf.name,
+      description: wf.description,
+      badge: "工作流",
+      kind: "workflow",
+    }));
+    return [...workflowCommands, ...BUILTIN_SLASH_COMMANDS];
+  }, [workflows]);
+
   // Slash command matching when input starts with "/"
   const filteredSlashCommands = useMemo(() => {
     const trimmed = input.trimStart();
@@ -926,8 +953,12 @@ export function App() {
       return [];
     }
     const q = trimmed.toLowerCase();
-    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(q));
-  }, [input]);
+    return allSlashCommands.filter(
+      (c) =>
+        c.cmd.toLowerCase().startsWith(q) ||
+        c.label.toLowerCase().includes(q.slice(1)),
+    );
+  }, [input, allSlashCommands]);
 
   useEffect(() => {
     setSlashIndex(0);
@@ -1024,7 +1055,21 @@ export function App() {
     if (!rawPrompt && imagesToSend.length === 0) return;
     if (isStreaming || isCompacting) return;
 
-    const prompt = rawPrompt || "请查看图片";
+    let prompt = rawPrompt || "请查看图片";
+    const wfMatch = /^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i.exec(rawPrompt);
+    if (wfMatch) {
+      const matchedWf = workflows.find(
+        (w) => w.id.toLowerCase() === wfMatch[1]!.toLowerCase(),
+      );
+      if (matchedWf) {
+        const extra = wfMatch[2]?.trim();
+        prompt = [
+          `请使用工作流插件 \`${matchedWf.id}\`（${matchedWf.name}）启动一个蜂群任务（调用 \`start_swarm({ workflowId: "${matchedWf.id}", title, spec })\`）。`,
+          "请结合我们当前对话已经达成一致的需求与方案整理完整的 `spec` 后立即启动。",
+          ...(extra ? [`补充要求：\n${extra}`] : []),
+        ].join("\n\n");
+      }
+    }
 
     setCompactNotice(null);
     setAttachmentNotice(null);
@@ -1132,9 +1177,13 @@ export function App() {
       : backgroundTasks
   ).filter((t) => t.status === "running").length;
 
-  const handleExecuteSlashCommand = (cmd: string) => {
+  const handleExecuteSlashCommand = (item: SlashCommandItem) => {
+    if (item.kind === "workflow") {
+      setInput(`${item.cmd} `);
+      return;
+    }
     setInput("");
-    switch (cmd) {
+    switch (item.cmd) {
       case "/new":
         void handleCreateSession();
         break;
@@ -1186,7 +1235,7 @@ export function App() {
       if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
         e.preventDefault();
         const chosen = filteredSlashCommands[slashIndex];
-        if (chosen) handleExecuteSlashCommand(chosen.cmd);
+        if (chosen) handleExecuteSlashCommand(chosen);
         return;
       }
       if (e.key === "Escape") {
@@ -1583,9 +1632,9 @@ export function App() {
           >
             {/* / Slash Command Popover */}
             {filteredSlashCommands.length > 0 && (
-              <div className="absolute bottom-full left-0 z-30 mb-2 w-72 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 p-1 shadow-2xl">
+              <div className="absolute bottom-full left-0 z-30 mb-2 w-96 max-w-full overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 p-1 shadow-2xl">
                 <div className="px-2 py-1 text-[10px] font-medium text-zinc-500">
-                  快捷命令（↑↓ 选择，Enter 执行）
+                  快捷命令与工作流（↑↓ 选择，Enter 执行/插入）
                 </div>
                 {filteredSlashCommands.map((item, idx) => (
                   <button
@@ -1593,7 +1642,7 @@ export function App() {
                     type="button"
                     onMouseDown={(e) => {
                       e.preventDefault();
-                      handleExecuteSlashCommand(item.cmd);
+                      handleExecuteSlashCommand(item);
                     }}
                     className={cn(
                       "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition",
@@ -1602,11 +1651,21 @@ export function App() {
                         : "text-zinc-300 hover:bg-zinc-800/60",
                     )}
                   >
-                    <span className="font-mono font-medium text-sky-400">
-                      {item.label}
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      <span className="font-mono font-medium text-sky-400">
+                        {item.cmd}
+                      </span>
+                      {item.badge && (
+                        <span className="rounded bg-purple-950/80 px-1 py-0.2 text-[10px] font-medium text-purple-300 ring-1 ring-inset ring-purple-800/60">
+                          {item.badge}
+                        </span>
+                      )}
                     </span>
-                    <span className="truncate text-[11px] text-zinc-400">
-                      {item.description}
+                    <span
+                      title={item.description}
+                      className="truncate text-[11px] text-zinc-400"
+                    >
+                      {item.kind === "workflow" ? item.label : item.description}
                     </span>
                   </button>
                 ))}
