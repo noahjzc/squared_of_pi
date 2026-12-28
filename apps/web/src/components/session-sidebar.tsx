@@ -231,7 +231,11 @@ export function SessionSidebar({
             }}
             className={cn(
               "flex w-full flex-col rounded-lg text-left transition",
-              options?.isChild ? "px-2 py-1.5 pr-12" : "px-2.5 py-2 pr-14",
+              options?.isChild
+                ? "px-2 py-1.5 pr-12"
+                : (options?.childCount ?? 0) > 0
+                  ? "px-2.5 py-2 pr-20"
+                  : "px-2.5 py-2 pr-14",
               active
                 ? "bg-zinc-800/90 text-zinc-100"
                 : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
@@ -312,7 +316,7 @@ export function SessionSidebar({
           </button>
         )}
 
-        {!isEditing && options?.childCount && options.childCount > 0 && (
+        {!isEditing && options && (options.childCount ?? 0) > 0 && (
           <button
             type="button"
             onClick={(e) => {
