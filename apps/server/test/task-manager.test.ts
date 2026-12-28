@@ -225,4 +225,37 @@ describe("TaskManager & Reactive Wakeup Mailbox", () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it("markTaskAcknowledgedIfTerminal marks only terminal tasks as acknowledged", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-task-ack-"));
+    const manager = new TaskManager({
+      getLogRootDir: () => tmpRoot,
+      onTaskUpdate: () => {},
+    });
+
+    try {
+      let resolveDone!: () => void;
+      const donePromise = new Promise<void>((r) => {
+        resolveDone = r;
+      });
+      const started = manager.startTask({
+        sessionId: "sess-ack",
+        command: "echo ok",
+        baseCwd: tmpRoot,
+        onComplete: () => resolveDone(),
+      });
+
+      // While running, marking acknowledged is a no-op
+      manager.markTaskAcknowledgedIfTerminal(started.id);
+      assert.equal(manager.isTaskAcknowledged(started.id), false);
+
+      await donePromise;
+      // Once terminal, markTaskAcknowledgedIfTerminal sets acknowledged=true
+      manager.markTaskAcknowledgedIfTerminal(started.id);
+      assert.equal(manager.isTaskAcknowledged(started.id), true);
+    } finally {
+      manager.killAllTasks();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

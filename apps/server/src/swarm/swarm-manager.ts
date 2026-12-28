@@ -325,17 +325,26 @@ export function extractSwarmMetadataFromEntries(
 
 /**
  * Extract unique lowercase `@name` mentions from board text.
- * Avoids false positives inside emails (requires start-of-string or whitespace/punctuation before `@`).
+ * - Strips fenced code blocks and inline code spans so annotations (`@Description`, `@Test`)
+ *   and scoped packages inside code are never treated as mentions.
+ * - Rejects npm scoped packages (`@scope/pkg`) via negative lookahead `(?![/])`.
+ * - If `validTargets` is provided, keeps only tokens present in `validTargets`.
  */
-export function parseBoardMentions(text: string): string[] {
+export function parseBoardMentions(
+  text: string,
+  validTargets?: ReadonlySet<string>,
+): string[] {
+  const stripped = text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`[^`\n]+`/g, " ");
   const seen = new Set<string>();
-  const re = /(?:^|[\s([{"'`:;,])@([a-z0-9][a-z0-9_-]{0,23})/gi;
+  const re = /(?:^|[\s([{"'`:;,])@([a-z0-9][a-z0-9_-]{0,23})(?![/\w-])/gi;
   let match: RegExpExecArray | null;
-  while ((match = re.exec(text)) !== null) {
+  while ((match = re.exec(stripped)) !== null) {
     const token = match[1]?.toLowerCase();
-    if (token) {
-      seen.add(token);
-    }
+    if (!token) continue;
+    if (validTargets && !validTargets.has(token)) continue;
+    seen.add(token);
   }
   return Array.from(seen);
 }
@@ -548,13 +557,30 @@ export class SwarmManager {
         if (!record || record.state.status !== "running") return;
 
         if (memberName !== "orchestrator") {
-          const postedSinceBaseline = record.messages.some(
-            (m) => m.seq > baselineSeq && m.from === memberName,
+          const member = record.state.members.find(
+            (m) => m.name === memberName,
           );
+          // Bug 1A: never post [worker_stopped] after killWorker()
+          if (!member || member.killed) {
+            return;
+          }
+
           const abnormal =
             result.maxTurnsReached ||
             result.status === "error" ||
             (result.status === "aborted" && !result.manualAbort);
+
+          // Bug 1B: worker legitimately ended its turn waiting on its background task
+          const hasRunningBgTask = taskManager
+            .listTasks(result.sessionId)
+            .some((t) => t.status === "running");
+          if (!abnormal && hasRunningBgTask) {
+            return;
+          }
+
+          const postedSinceBaseline = record.messages.some(
+            (m) => m.seq > baselineSeq && m.from === memberName,
+          );
 
           if (abnormal || !postedSinceBaseline) {
             const reason =
@@ -562,10 +588,12 @@ export class SwarmManager {
               (result.status === "done"
                 ? "exited without posting to board"
                 : `stopped (${result.status})`);
+            // Bug 1C: no `@` before memberName + skipNotify so stopped worker never self-resurrects
             void this.postMessage(
               swarmId,
               "system",
-              `@orchestrator [worker_stopped] Worker @${memberName} ended (status=${result.status}, reason=${reason}).`,
+              `@orchestrator [worker_stopped] Worker ${memberName} ended (status=${result.status}, reason=${reason}).`,
+              { skipNotify: [memberName] },
             ).catch(() => {});
           }
           return;
@@ -635,6 +663,16 @@ export class SwarmManager {
         }
       },
     };
+  }
+
+  isSessionKilled(sessionId: string): boolean {
+    for (const record of this.swarms.values()) {
+      const member = record.state.members.find(
+        (m) => m.sessionId === sessionId,
+      );
+      if (member?.killed) return true;
+    }
+    return false;
   }
 
   getMemberMetadataBySessionId(
@@ -910,7 +948,13 @@ export class SwarmManager {
     if (!cleanText) throw new Error("text is required");
 
     const cleanFrom = from.trim().toLowerCase() || "user";
-    const mentions = parseBoardMentions(cleanText);
+    const validTargets = new Set<string>([
+      "all",
+      "user",
+      "orchestrator",
+      ...record.state.members.map((m) => m.name),
+    ]);
+    const mentions = parseBoardMentions(cleanText, validTargets);
     const seq = this.getCurrentBoardSeq(record) + 1;
     const timestamp = new Date().toISOString();
 

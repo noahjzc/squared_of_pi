@@ -20,6 +20,7 @@ import {
   SwarmManager,
   swarmManager,
 } from "../src/swarm/swarm-manager.js";
+import { taskManager } from "../src/task-manager.js";
 import {
   listWorkflowPlugins,
   loadWorkflowPlugin,
@@ -572,6 +573,148 @@ describe("Workflow Loader & Swarm Runtime", () => {
       const recoveredWaiting = reloaded.getSwarmDetail(waitingSwarm.swarm.id);
       assert.equal(recoveredWaiting?.swarm.status, "waiting_approval");
     } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("parseBoardMentions ignores code annotations & npm scopes and filters by validTargets", () => {
+    const text = [
+      "Updated `@Description` and `@ErrorCode` annotations plus @ahoo-wang/wow-generator.",
+      "```kotlin",
+      "@Test",
+      "@AggregateRoot",
+      "fun verify() {}",
+      "```",
+      "Please check @verifier and ignore @UnknownAnnotation and dev@example.com.",
+    ].join("\n");
+
+    const unfiltered = parseBoardMentions(text);
+    assert.deepEqual(unfiltered, ["verifier", "unknownannotation"]);
+
+    const filtered = parseBoardMentions(
+      text,
+      new Set(["all", "user", "orchestrator", "coder", "verifier"]),
+    );
+    assert.deepEqual(filtered, ["verifier"]);
+  });
+
+  it("worker onFinished skips killed workers and bg-task-waiting workers, and never self-wakes on [worker_stopped]", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-swarm-wfix-"));
+    const swarmsDir = path.join(tmpRoot, "swarms");
+    const sessions = new Map<string, MockSwarmSession>();
+    const runOptionsBySession = new Map<string, StartRunOptions>();
+    const woken: Array<{ sessionId: string; text: string }> = [];
+    let counter = 0;
+
+    const mgr = new SwarmManager();
+    mgr.configureHooks({
+      getSwarmsRootDir: () => swarmsDir,
+      getActiveWorkspaceProjects: () => [tmpRoot],
+      getSessionProjects: () => [tmpRoot],
+      getSession: async (id) => sessions.get(id) ?? null,
+      deleteSession: async (id) => sessions.delete(id),
+      createSwarmMemberSession: async ({ context }) => {
+        const s = new MockSwarmSession(`sess-${context.memberName}-${++counter}`);
+        sessions.set(s.sessionId, s);
+        return s;
+      },
+      startMemberRun: (session, _prompt, opts) => {
+        if (opts) runOptionsBySession.set(session.sessionId, opts);
+        return `run-${session.sessionId}`;
+      },
+      abortMemberRun: async () => true,
+      getMemberRunSummary: () => undefined,
+      emitGlobalSwarmUpdate: () => {},
+      notifySession: async (sessionId, text) => {
+        woken.push({ sessionId, text });
+        return "woke";
+      },
+    });
+
+    let bgTaskId: string | null = null;
+    try {
+      const detail = await mgr.startSwarm({
+        title: "Worker Guard Test",
+        workflowId: "tdd-delivery",
+        spec: "Test 3-bug chain",
+      });
+      const swarmId = detail.swarm.id;
+      const orchId = detail.members[0]!.sessionId;
+
+      const coder = await mgr.addWorker(swarmId, {
+        name: "coder",
+        role: "coder",
+        brief: "Work",
+      });
+
+      // 1A: Killed worker -> isSessionKilled=true and onFinished does NOT post [worker_stopped]
+      await mgr.killWorker(swarmId, "coder");
+      assert.equal(mgr.isSessionKilled(coder.sessionId), true);
+      woken.length = 0;
+      runOptionsBySession.get(coder.sessionId)?.onFinished?.({
+        sessionId: coder.sessionId,
+        runId: "r-killed",
+        status: "aborted",
+        aborted: true,
+        manualAbort: true,
+        maxTurnsReached: false,
+        assistantText: "",
+        toolCount: 0,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(woken.length, 0);
+
+      // 1B: Worker exits cleanly while its background task is still running -> NO [worker_stopped]
+      const coder2 = await mgr.addWorker(swarmId, {
+        name: "coder2",
+        role: "coder",
+        brief: "Run bg task",
+      });
+      assert.equal(mgr.isSessionKilled(coder2.sessionId), false);
+      const startedTask = taskManager.startTask({
+        sessionId: coder2.sessionId,
+        command: "sleep 30",
+        baseCwd: tmpRoot,
+      });
+      bgTaskId = startedTask.id;
+
+      woken.length = 0;
+      runOptionsBySession.get(coder2.sessionId)?.onFinished?.({
+        sessionId: coder2.sessionId,
+        runId: "r-bg",
+        status: "done",
+        aborted: false,
+        manualAbort: false,
+        maxTurnsReached: false,
+        assistantText: "Waiting for bg task",
+        toolCount: 1,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(woken.length, 0);
+
+      // Kill the bg task, then simulate maxTurnsReached -> posts [worker_stopped] waking ONLY @orchestrator (NOT coder2!)
+      taskManager.killTask(bgTaskId);
+      bgTaskId = null;
+
+      woken.length = 0;
+      runOptionsBySession.get(coder2.sessionId)?.onFinished?.({
+        sessionId: coder2.sessionId,
+        runId: "r-max",
+        status: "aborted",
+        aborted: true,
+        manualAbort: false,
+        maxTurnsReached: true,
+        error: "Reached maxTurns limit (25)",
+        assistantText: "",
+        toolCount: 25,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(woken.length, 1);
+      assert.equal(woken[0]?.sessionId, orchId);
+      assert.match(woken[0]?.text ?? "", /Worker coder2 ended/);
+      assert.doesNotMatch(woken[0]?.text ?? "", /@coder2/);
+    } finally {
+      if (bgTaskId) taskManager.killTask(bgTaskId);
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });

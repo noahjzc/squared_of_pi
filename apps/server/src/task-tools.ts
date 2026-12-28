@@ -1,6 +1,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { BackgroundTaskSummary } from "@squared-of-pi/shared";
 import { Type } from "typebox";
+import { swarmManager } from "./swarm/swarm-manager.js";
 import { taskManager } from "./task-manager.js";
 
 const RunBackgroundTaskParams = Type.Object({
@@ -88,8 +89,8 @@ export function createBackgroundTaskTools(
     promptSnippet:
       "Run a long-running shell command or dev server in the background with automatic completion notification",
     promptGuidelines: [
-      "Use run_background_task for long-running builds/tests (e.g. `./gradlew check`, full test suites) or dev servers (isDaemon=true).",
-      "Never use `sleep` or poll in a loop after starting a background task — you will be automatically notified when it finishes.",
+      "Use run_background_task ONLY for genuinely long commands (>30s, e.g. `./gradlew check`, full builds, CI watches) or daemons (isDaemon=true); use `bash` directly for quick commands (`git status`, `pnpm typecheck`, single quick tests).",
+      "NEVER poll `manage_background_task` in a loop or `sleep` after starting a background task — either do other independent work or end your turn and wait for the automatic `[Background Task Finished]` notification.",
     ],
     parameters: RunBackgroundTaskParams,
     async execute(_toolCallId, params) {
@@ -104,6 +105,12 @@ export function createBackgroundTaskTools(
           params.isDaemon || !onWakeup
             ? undefined
             : (completed, tailLog) => {
+                if (
+                  swarmManager.isSessionKilled(sessionId) ||
+                  taskManager.isTaskAcknowledged(completed.id)
+                ) {
+                  return;
+                }
                 onWakeup(formatCompletionNotification(completed, tailLog));
               },
       });
@@ -132,6 +139,9 @@ export function createBackgroundTaskTools(
       "List, check status, read tail logs, or kill background tasks started in this session.",
     promptSnippet:
       "List, check status, read logs, or terminate background shell tasks",
+    promptGuidelines: [
+      "Do NOT call manage_background_task repeatedly in a loop to poll a running task; wait for the automatic completion notification.",
+    ],
     parameters: ManageBackgroundTaskParams,
     async execute(
       _toolCallId,
@@ -168,6 +178,7 @@ export function createBackgroundTaskTools(
         if (!task) {
           throw new Error(`Background task not found: ${taskId}`);
         }
+        taskManager.markTaskAcknowledgedIfTerminal(taskId);
         const text = [
           `Task ${task.id}${task.label ? ` (${task.label})` : ""}`,
           `status: ${task.status}`,
@@ -189,6 +200,7 @@ export function createBackgroundTaskTools(
         if (!logs) {
           throw new Error(`Background task not found: ${taskId}`);
         }
+        taskManager.markTaskAcknowledgedIfTerminal(taskId);
         return {
           content: [
             {

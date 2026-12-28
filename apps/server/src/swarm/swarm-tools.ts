@@ -13,12 +13,10 @@ const StartSwarmParams = Type.Object({
     description:
       "Complete, self-contained specification, acceptance criteria, and any target branch or Dev verification instructions.",
   }),
-  workflowId: Type.Optional(
-    Type.String({
-      description:
-        "Workflow plugin ID. Always pass 'tdd-delivery' when the user asks for TDD delivery / PR / CI workflow; omit only for generic collaboration.",
-    }),
-  ),
+  workflowId: Type.String({
+    description:
+      "Required workflow plugin ID (e.g. 'tdd-delivery' for TDD delivery, or 'generic' for general collaboration). Call list_workflows if unsure.",
+  }),
   projects: Type.Optional(
     Type.Array(Type.String(), {
       description:

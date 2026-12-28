@@ -22,6 +22,10 @@ describe("Layered Swarm Role Prompt System", () => {
 
     assert.match(BUILTIN_SWARM_ROLE_PROMPTS.orchestrator, /swarm_update_stage/);
     assert.match(BUILTIN_SWARM_ROLE_PROMPTS.orchestrator, /\[worker_stopped\]/);
+    assert.match(
+      BUILTIN_SWARM_ROLE_PROMPTS.orchestrator,
+      /Mention discipline/i,
+    );
 
     assert.match(BUILTIN_SWARM_ROLE_PROMPTS.coder, /git worktree/i);
     assert.match(BUILTIN_SWARM_ROLE_PROMPTS.coder, /swarm_post_message/);

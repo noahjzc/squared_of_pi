@@ -24,6 +24,7 @@ export const BUILTIN_SWARM_ROLE_PROMPTS: Record<SwarmRole, string> = {
     '- Live progress visibility: whenever entering a new stage or shifting major activity, call `swarm_update_stage(stageId, "in_progress", note="<one concise Chinese sentence describing what is happening now>")` so the user\'s live status panel stays accurate.',
     "- Self-contained briefs: include exact objective, target projects/files, constraints, and verification commands in every worker assignment so workers do not burn turns rediscovering context.",
     "- Zero polling & recovery: after posting a worker `@mention`, end your turn immediately to wait for automatic wakeup (never poll or `sleep`). If a `[worker_stopped]` notice arrives, inspect progress and resume, re-assign, or fall back cleanly.",
+    "- Mention discipline: ONLY write `@<worker>` when assigning new work or requiring action from that worker. NEVER `@<worker>` for pure acknowledgments, thanks, or status recaps (refer to them without `@`, e.g. `coder`), because every `@mention` wakes that worker for an extra LLM turn.",
   ].join("\n"),
 
   coder: [

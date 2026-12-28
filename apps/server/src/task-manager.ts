@@ -28,6 +28,7 @@ interface ManagedTask {
   logStream: fs.WriteStream | null;
   killTimer: ReturnType<typeof setTimeout> | null;
   settled: boolean;
+  acknowledgedFinal: boolean;
   seq: number;
 }
 
@@ -160,6 +161,7 @@ export class TaskManager {
       logStream,
       killTimer: null,
       settled: false,
+      acknowledgedFinal: false,
       seq: ++this.seqCounter,
     };
 
@@ -202,7 +204,7 @@ export class TaskManager {
           const snapshot = { ...managed.summary };
           this.emitUpdate(snapshot);
 
-          if (options.onComplete) {
+          if (options.onComplete && !managed.acknowledgedFinal) {
             const { content } = readTailFromFile(logPath, DEFAULT_TAIL_CHARS);
             try {
               options.onComplete(snapshot, content);
@@ -238,6 +240,17 @@ export class TaskManager {
   getTask(taskId: string): BackgroundTaskSummary | null {
     const managed = this.tasks.get(taskId);
     return managed ? { ...managed.summary } : null;
+  }
+
+  markTaskAcknowledgedIfTerminal(taskId: string): void {
+    const managed = this.tasks.get(taskId);
+    if (managed && managed.summary.status !== "running") {
+      managed.acknowledgedFinal = true;
+    }
+  }
+
+  isTaskAcknowledged(taskId: string): boolean {
+    return Boolean(this.tasks.get(taskId)?.acknowledgedFinal);
   }
 
   listTasks(sessionId?: string): BackgroundTaskSummary[] {

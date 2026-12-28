@@ -124,20 +124,38 @@ function formatMemberActivity(
   }
 }
 
-function renderHighlightedText(text: string) {
-  const parts = text.split(/(@[a-z0-9][a-z0-9_-]*)/gi);
-  return parts.map((part, idx) =>
-    part.startsWith("@") ? (
-      <span
-        key={idx}
-        className="rounded bg-sky-500/20 px-1 py-0.5 font-medium text-sky-300"
-      >
-        {part}
+function renderHighlightedText(
+  text: string,
+  validNames?: ReadonlySet<string>,
+) {
+  // Split around inline code spans so `@Annotations` inside backticks are never highlighted
+  const segments = text.split(/(`[^`\n]+`)/g);
+  return segments.map((seg, segIdx) => {
+    if (seg.startsWith("`") && seg.endsWith("`")) {
+      return <span key={segIdx}>{seg}</span>;
+    }
+    const parts = seg.split(/(@[a-z0-9][a-z0-9_-]*)(?![/\w-])/gi);
+    return (
+      <span key={segIdx}>
+        {parts.map((part, idx) => {
+          if (part.startsWith("@")) {
+            const name = part.slice(1).toLowerCase();
+            if (!validNames || validNames.has(name)) {
+              return (
+                <span
+                  key={idx}
+                  className="rounded bg-sky-500/20 px-1 py-0.5 font-medium text-sky-300"
+                >
+                  {part}
+                </span>
+              );
+            }
+          }
+          return <span key={idx}>{part}</span>;
+        })}
       </span>
-    ) : (
-      <span key={idx}>{part}</span>
-    ),
-  );
+    );
+  });
 }
 
 function formatTime(iso: string): string {
@@ -1057,7 +1075,15 @@ export function SwarmPanel({
                         </span>
                       </div>
                       <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-200">
-                        {renderHighlightedText(msg.text)}
+                        {renderHighlightedText(
+                          msg.text,
+                          new Set([
+                            "user",
+                            "all",
+                            "orchestrator",
+                            ...detail.members.map((m) => m.name.toLowerCase()),
+                          ]),
+                        )}
                       </div>
                     </div>
                   ))
