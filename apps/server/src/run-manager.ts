@@ -16,6 +16,7 @@ export interface RunnableSession {
   readonly messages: ReadonlyArray<unknown>;
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
   prompt(text: string): Promise<void>;
+  followUp(text: string): Promise<unknown>;
   abort(): Promise<void>;
 }
 
@@ -123,6 +124,54 @@ export class RunManager {
     return () => {
       this.globalSubscribers.delete(listener);
     };
+  }
+
+  emitGlobalEvent(event: GlobalRunEvent): void {
+    for (const subscriber of Array.from(this.globalSubscribers)) {
+      try {
+        subscriber(event);
+      } catch {
+        this.globalSubscribers.delete(subscriber);
+      }
+    }
+  }
+
+  /**
+   * Reactive Wakeup Mailbox:
+   * - If the session is currently running, queue `notificationText` via Pi's
+   *   `session.followUp()` so it is processed seamlessly after the current turn.
+   * - If the session is idle, resolve it and start a background run automatically.
+   * - If the session no longer exists, return "skipped".
+   */
+  async notifySession(
+    sessionId: string,
+    notificationText: string,
+    resolveSession: () => Promise<RunnableSession | null>,
+  ): Promise<"woke" | "queued" | "skipped"> {
+    const active = this.activeRuns.get(sessionId);
+    if (active && active.status === "running") {
+      await active.session.followUp(notificationText);
+      return "queued";
+    }
+
+    const session = await resolveSession();
+    if (!session) {
+      return "skipped";
+    }
+
+    try {
+      this.startRun(session, notificationText);
+      return "woke";
+    } catch (err) {
+      if (err instanceof RunConflictError) {
+        const raced = this.activeRuns.get(sessionId);
+        if (raced && raced.status === "running") {
+          await raced.session.followUp(notificationText);
+          return "queued";
+        }
+      }
+      throw err;
+    }
   }
 
   startRun(session: RunnableSession, prompt: string): string {
@@ -374,18 +423,11 @@ export class RunManager {
   }
 
   private emitGlobalRunUpdate(run: ActiveRun): void {
-    const payload: GlobalRunEvent = {
+    this.emitGlobalEvent({
       type: "run_update",
       sessionId: run.sessionId,
       runState: this.toRunSummary(run),
-    };
-    for (const subscriber of Array.from(this.globalSubscribers)) {
-      try {
-        subscriber(payload);
-      } catch {
-        this.globalSubscribers.delete(subscriber);
-      }
-    }
+    });
   }
 }
 

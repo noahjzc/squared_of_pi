@@ -298,8 +298,36 @@ export type ChatStreamEvent =
   | { type: "done"; aborted: boolean }
   | { type: "error"; message: string };
 
+export type BackgroundTaskStatus = "running" | "completed" | "failed" | "killed";
+
+export interface BackgroundTaskSummary {
+  id: string;
+  sessionId: string;
+  label?: string;
+  command: string;
+  cwd: string;
+  isDaemon: boolean;
+  status: BackgroundTaskStatus;
+  exitCode: number | null;
+  startedAt: string;
+  finishedAt?: string;
+  logPath: string;
+}
+
+export interface BackgroundTasksResponse {
+  tasks: BackgroundTaskSummary[];
+}
+
+export interface BackgroundTaskLogsResponse {
+  taskId: string;
+  status: BackgroundTaskStatus;
+  content: string;
+  totalBytes: number;
+}
+
 export type GlobalRunEvent =
   | { type: "run_update"; sessionId: string; runState: SessionRunSummary }
+  | { type: "task_update"; task: BackgroundTaskSummary }
   | { type: "ping" };
 
 export interface StartChatResponse {

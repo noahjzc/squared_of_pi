@@ -1,4 +1,7 @@
 import type {
+  BackgroundTaskLogsResponse,
+  BackgroundTasksResponse,
+  BackgroundTaskSummary,
   CompactResponse,
   GitDiffResponse,
   GitRevertRequest,
@@ -208,4 +211,43 @@ export async function updateWorkspaceSkills(
     throw new Error(data.error ?? `HTTP ${res.status}`);
   }
   return data;
+}
+
+export async function fetchBackgroundTasks(
+  sessionId?: string,
+): Promise<BackgroundTaskSummary[]> {
+  const query = sessionId
+    ? `?sessionId=${encodeURIComponent(sessionId)}`
+    : "";
+  const res = await fetch(`/api/tasks${query}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as BackgroundTasksResponse;
+  return data.tasks;
+}
+
+export async function fetchBackgroundTaskLogs(
+  taskId: string,
+  tail?: number,
+): Promise<BackgroundTaskLogsResponse> {
+  const query = tail ? `?tail=${encodeURIComponent(String(tail))}` : "";
+  const res = await fetch(
+    `/api/tasks/${encodeURIComponent(taskId)}/logs${query}`,
+  );
+  const data = (await res.json()) as BackgroundTaskLogsResponse & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function killBackgroundTask(taskId: string): Promise<void> {
+  const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/kill`, {
+    method: "POST",
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
 }

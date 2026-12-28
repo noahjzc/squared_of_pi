@@ -26,16 +26,19 @@ import { ModelPicker } from "@/components/model-picker";
 import { SessionSidebar } from "@/components/session-sidebar";
 import { SessionTreeDrawer } from "@/components/session-tree-drawer";
 import { SkillsPicker } from "@/components/skills-picker";
+import { TasksDrawer } from "@/components/tasks-drawer";
 import { WorkspacePicker } from "@/components/workspace-picker";
 import {
   compactSessionById,
   createSession,
   deleteSessionById,
+  fetchBackgroundTasks,
   fetchGitDiff,
   fetchMcpServers,
   fetchSessionDetail,
   fetchSessions,
   fetchWorkspaceSkills,
+  killBackgroundTask,
   navigateSessionTreeById,
   revertGitFile,
   updateMcpServer,
@@ -50,6 +53,7 @@ import {
 } from "@/lib/sse";
 import { cn } from "@/lib/utils";
 import type {
+  BackgroundTaskSummary,
   ChatMessage,
   ChatStreamPhase,
   CompactionSummaryInfo,
@@ -99,6 +103,9 @@ export function App() {
     useState<WorkspaceSkillsResponse | null>(null);
   const [mcpServers, setMcpServers] = useState<McpServersResponse | null>(null);
   const [gitDiff, setGitDiff] = useState<GitDiffResponse | null>(null);
+  const [backgroundTasks, setBackgroundTasks] = useState<
+    BackgroundTaskSummary[]
+  >([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -188,6 +195,23 @@ export function App() {
       setGitDiff(null);
     }
   }, []);
+
+  const loadBackgroundTasks = useCallback(async () => {
+    try {
+      const list = await fetchBackgroundTasks();
+      setBackgroundTasks(list);
+    } catch {
+      // ignore transient task fetch failure
+    }
+  }, []);
+
+  const handleKillBackgroundTask = useCallback(
+    async (taskId: string) => {
+      await killBackgroundTask(taskId);
+      await loadBackgroundTasks();
+    },
+    [loadBackgroundTasks],
+  );
 
   const attachToSessionStream = useCallback(
     async (sessionId: string) => {
@@ -444,6 +468,7 @@ export function App() {
     void loadWorkspaceSkills();
     void loadMcpServers();
     void loadGitDiff();
+    void loadBackgroundTasks();
 
     void refreshSessions().then((list) => {
       const latest = list[0];
@@ -454,12 +479,56 @@ export function App() {
 
     const globalController = new AbortController();
     const unsubscribeGlobal = subscribeGlobalRunEvents((event) => {
+      if (event.type === "task_update") {
+        setBackgroundTasks((prev) => {
+          const exists = prev.some((t) => t.id === event.task.id);
+          if (exists) {
+            return prev.map((t) =>
+              t.id === event.task.id ? event.task : t,
+            );
+          }
+          return [event.task, ...prev];
+        });
+        return;
+      }
+
       if (event.type !== "run_update") return;
       const { sessionId, runState } = event;
 
       setSessions((prev) =>
         prev.map((s) => (s.id === sessionId ? { ...s, runState } : s)),
       );
+
+      // If the currently viewed session woke up automatically (e.g. background task finished),
+      // attach to its live stream so the user sees the wakeup response in real time.
+      if (
+        runState.status === "running" &&
+        sessionId === activeSessionIdRef.current &&
+        !viewerAbortRef.current
+      ) {
+        void fetchSessionDetail(sessionId).then((detail) => {
+          if (
+            activeSessionIdRef.current !== sessionId ||
+            viewerAbortRef.current
+          ) {
+            return;
+          }
+          committedMessagesRef.current = detail.messages;
+          if (detail.activeRun) {
+            liveAssistantIdRef.current = detail.activeRun.assistant.id;
+            setMessages([
+              ...detail.messages,
+              {
+                id: `run-${detail.activeRun.runId}-user`,
+                role: "user",
+                content: detail.activeRun.userPrompt,
+              },
+              detail.activeRun.assistant,
+            ]);
+            void attachToSessionStream(sessionId);
+          }
+        });
+      }
 
       if (
         runState.status === "done" ||
@@ -495,8 +564,10 @@ export function App() {
     loadWorkspaceSkills,
     loadMcpServers,
     loadGitDiff,
+    loadBackgroundTasks,
     refreshSessions,
     handleSelectSession,
+    attachToSessionStream,
     syncSessionMetadata,
     detachViewer,
   ]);
@@ -767,6 +838,12 @@ export function App() {
               disabled={isStreaming || isCompacting}
               onRefresh={loadGitDiff}
               onRevert={handleRevertGitFile}
+            />
+            <TasksDrawer
+              tasks={backgroundTasks}
+              activeSessionId={activeSessionId}
+              onRefresh={loadBackgroundTasks}
+              onKill={handleKillBackgroundTask}
             />
             {activeSessionId && (
               <SessionTreeDrawer

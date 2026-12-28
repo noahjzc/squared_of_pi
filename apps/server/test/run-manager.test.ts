@@ -52,6 +52,8 @@ class FakeSession implements RunnableSession {
     });
   }
 
+  async followUp(_text: string): Promise<void> {}
+
   finish(): void {
     this.resolvePrompt?.();
     this.resolvePrompt = null;

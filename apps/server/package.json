@@ -13,6 +13,7 @@
     "@squared-of-pi/shared": "workspace:*",
     "@squared-of-pi/tools": "workspace:*",
     "hono": "^4.7.0",
+    "typebox": "^1.3.0",
     "undici": "^8.12.0"
   },
   "devDependencies": {

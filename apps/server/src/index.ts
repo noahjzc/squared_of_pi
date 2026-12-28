@@ -44,6 +44,7 @@ import {
   updateWorkspaceSkills,
 } from "./pi-runtime.js";
 import { RunConflictError, runManager } from "./run-manager.js";
+import { taskManager } from "./task-manager.js";
 
 const app = new Hono();
 
@@ -238,6 +239,36 @@ app.post("/api/sessions/:id/navigate", async (c) => {
       err instanceof Error ? err.message : "Failed to navigate session tree";
     return c.json({ error: message }, 400);
   }
+});
+
+app.get("/api/tasks", (c) => {
+  const sessionId = c.req.query("sessionId")?.trim() || undefined;
+  return c.json({ tasks: taskManager.listTasks(sessionId) });
+});
+
+app.get("/api/tasks/:id/logs", (c) => {
+  const id = c.req.param("id");
+  const rawTail = c.req.query("tail");
+  const parsedTail = rawTail ? Number(rawTail) : undefined;
+  const tailChars =
+    parsedTail !== undefined && Number.isFinite(parsedTail) && parsedTail > 0
+      ? Math.floor(parsedTail)
+      : undefined;
+  const logs = taskManager.getTaskLogs(id, tailChars);
+  if (!logs) {
+    return c.json({ error: "Task not found" }, 404);
+  }
+  return c.json(logs);
+});
+
+app.post("/api/tasks/:id/kill", (c) => {
+  const id = c.req.param("id");
+  const task = taskManager.getTask(id);
+  if (!task) {
+    return c.json({ error: "Task not found" }, 404);
+  }
+  const killed = taskManager.killTask(id);
+  return c.json({ ok: true, killed, task: taskManager.getTask(id) });
 });
 
 app.get("/api/events", (c) => {
@@ -518,7 +549,7 @@ app.post("/api/chat/abort", async (c) => {
 
 const port = Number(process.env.PORT ?? 3001);
 
-serve(
+const server = serve(
   {
     fetch: app.fetch,
     port,
@@ -528,3 +559,12 @@ serve(
     console.log(`[server] listening on http://${info.address}:${info.port}`);
   },
 );
+
+const handleShutdown = () => {
+  taskManager.killAllTasks();
+  server.close();
+  process.exit(0);
+};
+
+process.once("SIGINT", handleShutdown);
+process.once("SIGTERM", handleShutdown);

@@ -42,6 +42,8 @@ import { expandHomeDir } from "./git-diff.js";
 import { logSessionInit } from "./logger.js";
 import { listMcpServers, updateUserMcpServer } from "./mcp-config.js";
 import { runManager } from "./run-manager.js";
+import { taskManager } from "./task-manager.js";
+import { createBackgroundTaskTools } from "./task-tools.js";
 import {
   detectMultiProjectStack,
   detectWorkspaceStack,
@@ -734,10 +736,30 @@ async function createServerResourceLoader(
   return loader;
 }
 
-function buildCustomTools(cwd: string, projectPaths: readonly string[]) {
+function buildCustomTools(
+  cwd: string,
+  projectPaths: readonly string[],
+  sessionId?: string,
+) {
   const tools = [createRepoMapTool(cwd)];
   if (detectMultiProjectStack(projectPaths).includes("wow")) {
     tools.push(createWowMapTool(cwd));
+  }
+  if (sessionId) {
+    tools.push(
+      ...createBackgroundTaskTools(sessionId, cwd, (notificationText) => {
+        void runManager
+          .notifySession(sessionId, notificationText, () =>
+            getOrOpenSession(sessionId),
+          )
+          .catch((err) => {
+            console.error(
+              `[task-wakeup] failed to notify session ${sessionId}:`,
+              err,
+            );
+          });
+      }),
+    );
   }
   return tools;
 }
@@ -794,7 +816,7 @@ async function initSessionFromManager(
     sessionManager,
     settingsManager,
     resourceLoader,
-    customTools: buildCustomTools(cwd, projectPaths),
+    customTools: buildCustomTools(cwd, projectPaths, sessionManager.getSessionId()),
   });
   await session.bindExtensions({});
   await applyPreferredModel(session);
@@ -1357,6 +1379,7 @@ export async function compactSession(
 }
 
 export async function deleteSession(sessionId: string): Promise<boolean> {
+  taskManager.killSessionTasks(sessionId);
   if (runManager.isSessionRunning(sessionId)) {
     await runManager.abortSessionRun(sessionId);
   }
@@ -1448,3 +1471,5 @@ runManager.configureHooks({
   formatToolResult,
   touchSession,
 });
+
+taskManager.configureLogRootDir(getSessionDir);
