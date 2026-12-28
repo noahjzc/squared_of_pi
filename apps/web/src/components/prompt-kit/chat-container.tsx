@@ -14,7 +14,7 @@ export function ChatContainerRoot({
 }: ChatContainerRootProps) {
   return (
     <StickToBottom
-      className={cn("relative flex overflow-y-auto", className)}
+      className={cn("relative flex flex-col overflow-y-auto", className)}
       resize="smooth"
       initial="instant"
       role="log"
@@ -70,12 +70,12 @@ export function ChatScrollToBottomButton({
       type="button"
       onClick={() => void scrollToBottom()}
       className={cn(
-        "sticky bottom-3 left-1/2 z-20 mx-auto inline-flex -translate-x-1/2 items-center gap-1 rounded-full border border-zinc-700/90 bg-zinc-900/95 px-3 py-1 text-xs font-medium text-zinc-200 shadow-lg backdrop-blur transition hover:border-zinc-600 hover:bg-zinc-800",
+        "absolute bottom-4 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border border-zinc-700/90 bg-zinc-900/95 px-3 py-1.5 text-xs font-medium text-zinc-200 shadow-lg backdrop-blur transition hover:border-zinc-600 hover:bg-zinc-800",
         className,
       )}
     >
-      <ArrowDown className="h-3.5 w-3.5" />
-      回到底部
+      <ArrowDown className="h-3.5 w-3.5 shrink-0" />
+      <span>回到底部</span>
     </button>
   );
 }
