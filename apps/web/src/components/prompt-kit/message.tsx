@@ -24,12 +24,14 @@ export function Message({ children, className, ...props }: MessageProps) {
 export interface MessageContentProps extends HTMLAttributes<HTMLDivElement> {
   children: ReactNode;
   markdown?: boolean;
+  preserveLineBreaks?: boolean;
   copyText?: string;
 }
 
 export function MessageContent({
   children,
   markdown = false,
+  preserveLineBreaks = false,
   copyText,
   className,
   ...props
@@ -95,7 +97,7 @@ export function MessageContent({
     return (
       <div className={baseClassName} {...props}>
         {copyButton}
-        <Markdown>{children}</Markdown>
+        <Markdown preserveLineBreaks={preserveLineBreaks}>{children}</Markdown>
       </div>
     );
   }

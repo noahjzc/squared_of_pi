@@ -18,6 +18,7 @@ import { Message, MessageContent } from "@/components/prompt-kit/message";
 import {
   PromptInput,
   PromptInputActions,
+  PromptInputMarkdownToolbar,
   PromptInputTextarea,
 } from "@/components/prompt-kit/prompt-input";
 import { Reasoning } from "@/components/prompt-kit/reasoning";
@@ -1583,7 +1584,8 @@ export function App() {
 
                       {(msg.content || msg.role === "user") && (
                         <MessageContent
-                          markdown={msg.role === "assistant"}
+                          markdown
+                          preserveLineBreaks={msg.role === "user"}
                           copyText={
                             msg.role === "assistant" && msg.content
                               ? msg.content
@@ -1591,7 +1593,7 @@ export function App() {
                           }
                           className={
                             msg.role === "user"
-                              ? "whitespace-pre-wrap bg-zinc-800 text-zinc-100"
+                              ? "bg-zinc-800 text-zinc-100"
                               : "border border-zinc-800/80 bg-zinc-900/70"
                           }
                         >
@@ -1761,13 +1763,16 @@ export function App() {
                 onPaste={handlePaste}
               />
               <PromptInputActions>
-                <span className="text-[11px] text-zinc-500">
-                  {isCompacting
-                    ? "正在压缩上下文..."
-                    : isStreaming
-                      ? formatStreamPhase(streamPhase)
-                      : "Enter 发送 · Shift+Enter 换行 · / 命令 · @ 文件"}
-                </span>
+                <div className="flex min-w-0 items-center gap-2">
+                  <PromptInputMarkdownToolbar />
+                  <span className="hidden truncate text-[11px] text-zinc-500 sm:inline">
+                    {isCompacting
+                      ? "正在压缩上下文..."
+                      : isStreaming
+                        ? formatStreamPhase(streamPhase)
+                        : "Enter 发送 · Shift+Enter 换行"}
+                  </span>
+                </div>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"

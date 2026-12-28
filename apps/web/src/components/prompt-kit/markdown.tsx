@@ -260,15 +260,57 @@ const markdownComponents: Partial<Components> = {
   ),
 };
 
+function preserveSoftBreaks(md: string): string {
+  const lines = md.split("\n");
+  let inFence = false;
+  const out: string[] = [];
+
+  const isStructural = (line: string) =>
+    /^\s*(?:```|~~~|#{1,6}\s|>\s?|[-*+]\s|\d+\.\s|\||---+\s*$|\*\*\*+\s*$)/.test(
+      line,
+    );
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    const next = lines[i + 1];
+    if (
+      !inFence &&
+      line.trim().length > 0 &&
+      next !== undefined &&
+      next.trim().length > 0 &&
+      !isStructural(line) &&
+      !isStructural(next) &&
+      !line.endsWith("  ")
+    ) {
+      out.push(`${line}  `);
+    } else {
+      out.push(line);
+    }
+  }
+  return out.join("\n");
+}
+
 export interface MarkdownProps {
   children: string;
   className?: string;
+  preserveLineBreaks?: boolean;
 }
 
 export const Markdown = memo(function Markdown({
   children,
   className,
+  preserveLineBreaks = false,
 }: MarkdownProps) {
+  const content = useMemo(
+    () => (preserveLineBreaks ? preserveSoftBreaks(children) : children),
+    [children, preserveLineBreaks],
+  );
+
   return (
     <div
       className={cn(
@@ -280,7 +322,7 @@ export const Markdown = memo(function Markdown({
         remarkPlugins={[remarkGfm]}
         components={markdownComponents}
       >
-        {children}
+        {content}
       </ReactMarkdown>
     </div>
   );
