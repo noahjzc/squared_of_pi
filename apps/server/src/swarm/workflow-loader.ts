@@ -6,10 +6,12 @@ import type {
   WorkflowPluginSummary,
   WorkflowStageDefinition,
 } from "@squared-of-pi/shared";
+import { SWARM_ROLES, type SwarmRole } from "./role-prompts.js";
 
 export interface LoadedWorkflowPlugin {
   summary: WorkflowPluginSummary;
   instructions: string;
+  rolePrompts: Partial<Record<SwarmRole, string>>;
 }
 
 interface RawWorkflowJson {
@@ -40,6 +42,7 @@ const GENERIC_WORKFLOW: LoadedWorkflowPlugin = {
     "- Never poll in a loop — mentioned workers wake automatically and report back to `@orchestrator`.",
     "- When finished, call `swarm_complete` with a concise final summary.",
   ].join("\n"),
+  rolePrompts: {},
 };
 
 function getBuiltinWorkflowsDir(): string {
@@ -102,6 +105,20 @@ function loadWorkflowFromDir(
         ? fs.readFileSync(mdPath, "utf8").trim()
         : "";
 
+    const rolePrompts: Partial<Record<SwarmRole, string>> = {};
+    const rolesDir = path.join(dirPath, "roles");
+    if (fs.existsSync(rolesDir) && fs.statSync(rolesDir).isDirectory()) {
+      for (const role of SWARM_ROLES) {
+        const rolePath = path.join(rolesDir, `${role}.md`);
+        if (fs.existsSync(rolePath) && fs.statSync(rolePath).isFile()) {
+          const text = fs.readFileSync(rolePath, "utf8").trim();
+          if (text.length > 0) {
+            rolePrompts[role] = text;
+          }
+        }
+      }
+    }
+
     return {
       summary: {
         id,
@@ -112,6 +129,7 @@ function loadWorkflowFromDir(
         source,
       },
       instructions,
+      rolePrompts,
     };
   } catch {
     return null;

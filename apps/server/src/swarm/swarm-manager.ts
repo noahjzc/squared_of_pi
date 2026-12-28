@@ -42,6 +42,7 @@ export interface SwarmSessionContext {
   role: "orchestrator" | SubagentRole;
   workflowId: string;
   workflowInstructions?: string;
+  workflowRolePrompt?: string;
 }
 
 export interface SwarmMemberLookup {
@@ -762,6 +763,9 @@ export class SwarmManager {
         role: "orchestrator",
         workflowId: plugin.summary.id,
         workflowInstructions: plugin.instructions,
+        ...(plugin.rolePrompts.orchestrator
+          ? { workflowRolePrompt: plugin.rolePrompts.orchestrator }
+          : {}),
       },
       projects: record.state.projects,
       model: modelSpec,
@@ -839,12 +843,16 @@ export class SwarmManager {
       record.state.projects,
     );
 
+    const plugin = loadWorkflowPlugin(record.state.workflowId);
+    const workflowRolePrompt = plugin?.rolePrompts[params.role];
+
     const workerSession = await hooks.createSwarmMemberSession({
       context: {
         swarmId,
         memberName: name,
         role: params.role,
         workflowId: record.state.workflowId,
+        ...(workflowRolePrompt ? { workflowRolePrompt } : {}),
       },
       projects,
       model: parseOptionalModelSpec(params.model),

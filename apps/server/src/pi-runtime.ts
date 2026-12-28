@@ -54,6 +54,7 @@ import {
   subagentManager,
 } from "./subagent-manager.js";
 import { createSubagentTools } from "./subagent-tools.js";
+import { composeSwarmRolePrompt } from "./swarm/role-prompts.js";
 import {
   extractSwarmMetadataFromEntries,
   SWARM_CUSTOM_ENTRY_TYPE,
@@ -928,23 +929,26 @@ async function initSessionFromManager(
       "manage_subagents",
     ];
     enableMcp = false;
-    roleAddendum = [
-      `<swarm_orchestrator swarmId="${swarmContext.swarmId}" workflow="${swarmContext.workflowId}">`,
-      "You are the orchestrator of a multi-agent Swarm. Delegate file edits to `coder` workers and independent verification to `verifier` workers.",
-      swarmContext.workflowInstructions ?? "",
-      "</swarm_orchestrator>",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    roleAddendum = composeSwarmRolePrompt({
+      swarmId: swarmContext.swarmId,
+      memberName: swarmContext.memberName,
+      role: "orchestrator",
+      workflowId: swarmContext.workflowId,
+      workflowInstructions: swarmContext.workflowInstructions,
+      workflowRolePrompt: swarmContext.workflowRolePrompt,
+    });
   } else if (swarmContext) {
     const policy = getRoleToolPolicy(swarmContext.role, customToolNames);
     toolAllowlist = policy.tools;
     toolDenylist = [...policy.excludeTools, "start_swarm", "list_workflows"];
     enableMcp = policy.enableMcp;
-    roleAddendum = [
-      getRolePromptAddendum(swarmContext.role, swarmContext.memberName),
-      `You are Swarm member "@${swarmContext.memberName}" (swarmId=${swarmContext.swarmId}). Communicate via \`swarm_post_message\` with \`@orchestrator\` or peer \`@name\`.`,
-    ].join("\n\n");
+    roleAddendum = composeSwarmRolePrompt({
+      swarmId: swarmContext.swarmId,
+      memberName: swarmContext.memberName,
+      role: swarmContext.role,
+      workflowId: swarmContext.workflowId,
+      workflowRolePrompt: swarmContext.workflowRolePrompt,
+    });
   } else if (subagentMeta) {
     const policy = getRoleToolPolicy(subagentMeta.role, customToolNames);
     toolAllowlist = policy.tools;
@@ -1313,16 +1317,17 @@ export async function getOrOpenSession(
     const memberName = swarmLookup?.memberName ?? jsonlSwarm!.memberName;
     const role = swarmLookup?.role ?? jsonlSwarm!.role;
     const workflowId = swarmLookup?.workflowId ?? jsonlSwarm!.workflowId;
+    const plugin = loadWorkflowPlugin(workflowId);
     const workflowInstructions =
-      role === "orchestrator"
-        ? loadWorkflowPlugin(workflowId)?.instructions
-        : undefined;
+      role === "orchestrator" ? plugin?.instructions : undefined;
+    const workflowRolePrompt = plugin?.rolePrompts[role];
     swarmContext = {
       swarmId,
       memberName,
       role,
       workflowId,
       ...(workflowInstructions ? { workflowInstructions } : {}),
+      ...(workflowRolePrompt ? { workflowRolePrompt } : {}),
     };
   }
 
