@@ -242,6 +242,10 @@ export interface SessionSummary {
   parentSessionId?: string;
   subagentRole?: SubagentRole;
   subagentTitle?: string;
+  swarmId?: string;
+  swarmMemberName?: string;
+  swarmRole?: "orchestrator" | SubagentRole;
+  swarmTitle?: string;
 }
 
 export interface SessionContextUsage {
@@ -437,6 +441,7 @@ export interface SwarmSummary {
   messageCount: number;
   currentStage?: string;
   pendingApproval?: SwarmApprovalRequest;
+  error?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -468,6 +473,10 @@ export interface PostSwarmMessageRequest {
 export interface ResolveSwarmApprovalRequest {
   decision: "approved" | "rejected";
   comment?: string;
+}
+
+export interface ResumeSwarmRequest {
+  message?: string;
 }
 
 export type GlobalRunEvent =

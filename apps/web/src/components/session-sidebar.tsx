@@ -4,11 +4,11 @@ import type {
   ChatStreamPhase,
   SessionSummary,
   SubagentRole,
+  SwarmSummary,
 } from "@squared-of-pi/shared";
 import {
-  ChevronDown,
-  ChevronRight,
   MessageSquare,
+  Network,
   PanelLeftClose,
   Pencil,
   Plus,
@@ -74,87 +74,111 @@ export const SUBAGENT_ROLE_META: Record<
 
 export interface SessionSidebarProps {
   sessions: SessionSummary[];
+  swarms?: SwarmSummary[];
   activeSessionId: string | null;
   unreadResults: Record<string, "done" | "error">;
   onCreate: () => void;
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string, nextName: string) => Promise<void>;
+  onOpenSwarmPanel?: (rootSessionId: string) => void;
   onCollapse?: () => void;
 }
 
 export function SessionSidebar({
   sessions,
+  swarms = [],
   activeSessionId,
   unreadResults,
   onCreate,
   onSelect,
   onDelete,
   onRename,
+  onOpenSwarmPanel,
   onCollapse,
 }: SessionSidebarProps) {
-  const [collapsedParents, setCollapsedParents] = useState<
-    Record<string, boolean>
-  >({});
   const [searchQuery, setSearchQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState("");
   const [savingRename, setSavingRename] = useState(false);
 
-  const { roots, childrenByParent } = useMemo(() => {
-    const idSet = new Set(sessions.map((s) => s.id));
-    const childMap = new Map<string, SessionSummary[]>();
+  // Determine the root parent session ID when currently inspecting a child subagent or swarm member
+  const activeParentRootId = useMemo(() => {
+    if (!activeSessionId) return null;
+    const active = sessions.find((s) => s.id === activeSessionId);
+    if (!active) return null;
+    if (active.parentSessionId) return active.parentSessionId;
+    if (active.swarmId) {
+      const sw = swarms.find((item) => item.id === active.swarmId);
+      if (sw?.parentSessionId) return sw.parentSessionId;
+    }
+    return null;
+  }, [activeSessionId, sessions, swarms]);
+
+  const { roots, subagentsByParent, swarmsByParent } = useMemo(() => {
+    const subMap = new Map<string, SessionSummary[]>();
+    const swarmMap = new Map<string, SwarmSummary[]>();
     const rootList: SessionSummary[] = [];
 
-    for (const s of sessions) {
-      if (s.parentSessionId && idSet.has(s.parentSessionId)) {
-        const list = childMap.get(s.parentSessionId) ?? [];
-        list.push(s);
-        childMap.set(s.parentSessionId, list);
-      } else {
-        rootList.push(s);
+    for (const sw of swarms) {
+      if (sw.parentSessionId) {
+        const list = swarmMap.get(sw.parentSessionId) ?? [];
+        list.push(sw);
+        swarmMap.set(sw.parentSessionId, list);
       }
+    }
+
+    for (const s of sessions) {
+      if (s.swarmId) {
+        // Swarm member sessions live in the right-side Swarm panel
+        continue;
+      }
+      if (s.parentSessionId || s.subagentRole) {
+        // Subagent sessions live in the right-side Swarm & Subagents panel
+        if (s.parentSessionId) {
+          const list = subMap.get(s.parentSessionId) ?? [];
+          list.push(s);
+          subMap.set(s.parentSessionId, list);
+        }
+        continue;
+      }
+      rootList.push(s);
     }
 
     const q = searchQuery.trim().toLowerCase();
     if (!q) {
-      return { roots: rootList, childrenByParent: childMap };
+      return {
+        roots: rootList,
+        subagentsByParent: subMap,
+        swarmsByParent: swarmMap,
+      };
     }
 
-    const matches = (s: SessionSummary) => {
+    const matchesSession = (s: SessionSummary) => {
       const title = (s.subagentTitle || s.title).toLowerCase();
       const ws = (cwdBasename(s.cwd) ?? "").toLowerCase();
       return title.includes(q) || ws.includes(q);
     };
 
-    const filteredRoots: SessionSummary[] = [];
-    const filteredChildren = new Map<string, SessionSummary[]>();
+    const filteredRoots = rootList.filter((root) => {
+      if (matchesSession(root)) return true;
+      const subs = subMap.get(root.id) ?? [];
+      if (subs.some(matchesSession)) return true;
+      const sws = swarmMap.get(root.id) ?? [];
+      if (sws.some((sw) => sw.title.toLowerCase().includes(q))) return true;
+      return false;
+    });
 
-    for (const root of rootList) {
-      const children = childMap.get(root.id) ?? [];
-      const matchingChildren = children.filter(matches);
-      if (matches(root)) {
-        filteredRoots.push(root);
-        filteredChildren.set(root.id, children);
-      } else if (matchingChildren.length > 0) {
-        filteredRoots.push(root);
-        filteredChildren.set(root.id, matchingChildren);
-      }
-    }
-
-    return { roots: filteredRoots, childrenByParent: filteredChildren };
-  }, [sessions, searchQuery]);
-
-  const toggleCollapse = (parentId: string) => {
-    setCollapsedParents((prev) => ({
-      ...prev,
-      [parentId]: !prev[parentId],
-    }));
-  };
+    return {
+      roots: filteredRoots,
+      subagentsByParent: subMap,
+      swarmsByParent: swarmMap,
+    };
+  }, [sessions, swarms, searchQuery]);
 
   const startEditing = (item: SessionSummary) => {
     setEditingId(item.id);
-    setEditingValue(item.subagentTitle || item.title);
+    setEditingValue(item.title);
   };
 
   const cancelEditing = () => {
@@ -178,191 +202,6 @@ export function SessionSidebar({
       setEditingId(null);
       setEditingValue("");
     }
-  };
-
-  const renderSessionItem = (
-    item: SessionSummary,
-    options?: {
-      isChild?: boolean;
-      childCount?: number;
-      isCollapsed?: boolean;
-      onToggleCollapse?: () => void;
-    },
-  ) => {
-    const active = item.id === activeSessionId;
-    const isRunning = item.runState?.status === "running";
-    const unread = !isRunning ? unreadResults[item.id] : undefined;
-    const roleMeta = item.subagentRole
-      ? SUBAGENT_ROLE_META[item.subagentRole]
-      : null;
-    const isEditing = editingId === item.id;
-
-    return (
-      <div className="group relative">
-        {isEditing ? (
-          <div className="rounded-lg border border-sky-500/70 bg-zinc-900 px-2 py-1.5">
-            <input
-              type="text"
-              autoFocus
-              value={editingValue}
-              disabled={savingRename}
-              maxLength={80}
-              onChange={(e) => setEditingValue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void commitRename(item.id);
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  cancelEditing();
-                }
-              }}
-              onBlur={() => void commitRename(item.id)}
-              className="w-full bg-transparent text-xs text-zinc-100 focus:outline-none"
-            />
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onSelect(item.id)}
-            onDoubleClick={(e) => {
-              e.stopPropagation();
-              startEditing(item);
-            }}
-            className={cn(
-              "flex w-full flex-col rounded-lg text-left transition",
-              options?.isChild
-                ? "px-2 py-1.5 pr-12"
-                : (options?.childCount ?? 0) > 0
-                  ? "px-2.5 py-2 pr-20"
-                  : "px-2.5 py-2 pr-14",
-              active
-                ? "bg-zinc-800/90 text-zinc-100"
-                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
-            )}
-          >
-            <span className="flex items-center gap-1.5 truncate text-xs font-medium">
-              {isRunning ? (
-                <span
-                  title="后台运行中"
-                  className="inline-flex h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-400"
-                />
-              ) : unread === "done" ? (
-                <span
-                  title="后台任务已完成"
-                  className="inline-flex h-2 w-2 shrink-0 rounded-full bg-sky-400"
-                />
-              ) : unread === "error" ? (
-                <span
-                  title="后台任务出错"
-                  className="inline-flex h-2 w-2 shrink-0 rounded-full bg-rose-400"
-                />
-              ) : !options?.isChild ? (
-                <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-70" />
-              ) : null}
-
-              {roleMeta && (
-                <span
-                  className={cn(
-                    "shrink-0 rounded px-1 py-0.2 text-[10px] font-medium ring-1 ring-inset",
-                    roleMeta.className,
-                  )}
-                >
-                  {roleMeta.label}
-                </span>
-              )}
-
-              <span className="truncate">
-                {item.subagentTitle || item.title}
-              </span>
-            </span>
-
-            <span
-              className={cn(
-                "mt-1 flex items-center gap-1.5 text-[11px] text-zinc-500",
-                options?.isChild ? "pl-1" : "pl-4",
-              )}
-            >
-              {isRunning ? (
-                <span className="max-w-[120px] truncate rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                  {formatCompactPhase(
-                    item.runState?.phase,
-                    item.runState?.detail,
-                  )}
-                </span>
-              ) : unread === "done" ? (
-                <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                  完成
-                </span>
-              ) : unread === "error" ? (
-                <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
-                  出错
-                </span>
-              ) : (
-                <span>
-                  {item.messageCount} 条消息 · {formatShortTime(item.updatedAt)}
-                </span>
-              )}
-
-              {!options?.isChild && cwdBasename(item.cwd) && (
-                <span
-                  title={item.cwd}
-                  className="max-w-[84px] truncate rounded bg-zinc-800/80 px-1 py-0.5 font-mono text-[10px] text-zinc-400"
-                >
-                  {cwdBasename(item.cwd)}
-                </span>
-              )}
-            </span>
-          </button>
-        )}
-
-        {!isEditing && options && (options.childCount ?? 0) > 0 && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              options.onToggleCollapse?.();
-            }}
-            title={options.isCollapsed ? "展开子会话" : "折叠子会话"}
-            className="absolute right-12 top-2 inline-flex h-6 items-center gap-0.5 rounded px-1 text-[10px] text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-          >
-            {options.isCollapsed ? (
-              <ChevronRight className="h-3 w-3" />
-            ) : (
-              <ChevronDown className="h-3 w-3" />
-            )}
-            <span>{options.childCount}</span>
-          </button>
-        )}
-
-        {!isEditing && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              startEditing(item);
-            }}
-            aria-label="重命名会话"
-            title="重命名会话（或双击标题）"
-            className="absolute right-7 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100"
-          >
-            <Pencil className="h-3 w-3" />
-          </button>
-        )}
-
-        {!isEditing && (
-          <Button
-            onClick={() => onDelete(item.id)}
-            disabled={isRunning}
-            aria-label="删除会话"
-            title={isRunning ? "运行中的会话不可删除" : "删除会话"}
-            className="absolute right-1.5 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-zinc-800 hover:text-rose-400 group-hover:opacity-100 disabled:opacity-0"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </Button>
-        )}
-      </div>
-    );
   };
 
   return (
@@ -425,32 +264,221 @@ export function SessionSidebar({
           </p>
         ) : (
           <ul className="space-y-1">
-            {roots.map((root) => {
-              const children = childrenByParent.get(root.id) ?? [];
-              const hasRunningChild = children.some(
-                (c) => c.runState?.status === "running",
+            {roots.map((item) => {
+              const active = item.id === activeSessionId;
+              const isParentOfActive = !active && item.id === activeParentRootId;
+              const isRunning = item.runState?.status === "running";
+              const unread = !isRunning ? unreadResults[item.id] : undefined;
+              const isEditing = editingId === item.id;
+
+              const childSubs = subagentsByParent.get(item.id) ?? [];
+              const childSwarms = swarmsByParent.get(item.id) ?? [];
+              const anySubRunning = childSubs.some(
+                (s) => s.runState?.status === "running",
               );
-              const isCollapsed =
-                Boolean(collapsedParents[root.id]) &&
-                !hasRunningChild &&
-                !searchQuery;
+              const anySwarmWaiting = childSwarms.some(
+                (sw) => sw.status === "waiting_approval",
+              );
+              const anySwarmRunning = childSwarms.some(
+                (sw) => sw.status === "running",
+              );
 
               return (
-                <li key={root.id}>
-                  {renderSessionItem(root, {
-                    childCount: children.length,
-                    isCollapsed,
-                    onToggleCollapse: () => toggleCollapse(root.id),
-                  })}
+                <li key={item.id} className="group relative">
+                  {isEditing ? (
+                    <div className="rounded-lg border border-sky-500/70 bg-zinc-900 px-2 py-1.5">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editingValue}
+                        disabled={savingRename}
+                        maxLength={80}
+                        onChange={(e) => setEditingValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitRename(item.id);
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            cancelEditing();
+                          }
+                        }}
+                        onBlur={() => void commitRename(item.id)}
+                        className="w-full bg-transparent text-xs text-zinc-100 focus:outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onSelect(item.id)}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        startEditing(item);
+                      }}
+                      className={cn(
+                        "flex w-full flex-col rounded-lg px-2.5 py-2 pr-14 text-left transition",
+                        active
+                          ? "bg-zinc-800/90 text-zinc-100"
+                          : isParentOfActive
+                            ? "bg-zinc-900/90 text-zinc-100 ring-1 ring-inset ring-sky-700/60"
+                            : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
+                      )}
+                    >
+                      <span className="flex items-center gap-1.5 truncate text-xs font-medium">
+                        {isRunning ? (
+                          <span
+                            title="后台运行中"
+                            className="inline-flex h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-400"
+                          />
+                        ) : unread === "done" ? (
+                          <span
+                            title="后台任务已完成"
+                            className="inline-flex h-2 w-2 shrink-0 rounded-full bg-sky-400"
+                          />
+                        ) : unread === "error" ? (
+                          <span
+                            title="后台任务出错"
+                            className="inline-flex h-2 w-2 shrink-0 rounded-full bg-rose-400"
+                          />
+                        ) : (
+                          <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                        )}
+                        <span className="truncate">{item.title}</span>
+                      </span>
 
-                  {children.length > 0 && !isCollapsed && (
-                    <ul className="ml-3.5 mt-1 space-y-1 border-l border-zinc-800/80 pl-2">
-                      {children.map((child) => (
-                        <li key={child.id}>
-                          {renderSessionItem(child, { isChild: true })}
-                        </li>
-                      ))}
-                    </ul>
+                      <span className="mt-1 flex flex-wrap items-center gap-1.5 pl-4 text-[11px] text-zinc-500">
+                        {isRunning ? (
+                          <span className="max-w-[120px] truncate rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                            {formatCompactPhase(
+                              item.runState?.phase,
+                              item.runState?.detail,
+                            )}
+                          </span>
+                        ) : unread === "done" ? (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                            完成
+                          </span>
+                        ) : unread === "error" ? (
+                          <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
+                            出错
+                          </span>
+                        ) : (
+                          <span>
+                            {item.messageCount} 条 ·{" "}
+                            {formatShortTime(item.updatedAt)}
+                          </span>
+                        )}
+
+                        {cwdBasename(item.cwd) && (
+                          <span
+                            title={item.cwd}
+                            className="max-w-[80px] truncate rounded bg-zinc-800/80 px-1 py-0.5 font-mono text-[10px] text-zinc-400"
+                          >
+                            {cwdBasename(item.cwd)}
+                          </span>
+                        )}
+                      </span>
+
+                      {(childSwarms.length > 0 || childSubs.length > 0) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1 pl-4">
+                          {childSwarms.length > 0 && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenSwarmPanel?.(item.id);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  onOpenSwarmPanel?.(item.id);
+                                }
+                              }}
+                              title="在右侧协作面板查看蜂群任务"
+                              className={cn(
+                                "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset transition hover:brightness-110",
+                                anySwarmWaiting
+                                  ? "bg-amber-950/70 text-amber-300 ring-amber-800/70"
+                                  : anySwarmRunning
+                                    ? "bg-emerald-950/70 text-emerald-300 ring-emerald-800/70"
+                                    : "bg-sky-950/60 text-sky-300 ring-sky-800/60",
+                              )}
+                            >
+                              {(anySwarmWaiting || anySwarmRunning) && (
+                                <span
+                                  className={cn(
+                                    "h-1.5 w-1.5 animate-pulse rounded-full",
+                                    anySwarmWaiting
+                                      ? "bg-amber-400"
+                                      : "bg-emerald-400",
+                                  )}
+                                />
+                              )}
+                              <Network className="h-2.5 w-2.5" />
+                              <span>蜂群 {childSwarms.length}</span>
+                            </span>
+                          )}
+                          {childSubs.length > 0 && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenSwarmPanel?.(item.id);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  onOpenSwarmPanel?.(item.id);
+                                }
+                              }}
+                              title="在右侧协作面板查看子代理"
+                              className={cn(
+                                "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset transition hover:brightness-110",
+                                anySubRunning
+                                  ? "bg-emerald-950/70 text-emerald-300 ring-emerald-800/70"
+                                  : "bg-zinc-800/90 text-zinc-300 ring-zinc-700/70",
+                              )}
+                            >
+                              {anySubRunning && (
+                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                              )}
+                              <span>子代理 {childSubs.length}</span>
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </button>
+                  )}
+
+                  {!isEditing && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startEditing(item);
+                      }}
+                      aria-label="重命名会话"
+                      title="重命名会话（或双击标题）"
+                      className="absolute right-7 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                  )}
+
+                  {!isEditing && (
+                    <Button
+                      onClick={() => onDelete(item.id)}
+                      disabled={isRunning}
+                      aria-label="删除会话"
+                      title={isRunning ? "运行中的会话不可删除" : "删除会话"}
+                      className="absolute right-1.5 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-zinc-800 hover:text-rose-400 group-hover:opacity-100 disabled:opacity-0"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
                   )}
                 </li>
               );

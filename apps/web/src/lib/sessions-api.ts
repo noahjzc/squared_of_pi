@@ -11,6 +11,7 @@ import type {
   NavigateTreeResponse,
   PostSwarmMessageRequest,
   ResolveSwarmApprovalRequest,
+  ResumeSwarmRequest,
   SessionDetail,
   SessionSummary,
   SessionTreeResponse,
@@ -351,6 +352,22 @@ export async function resolveSwarmApproval(
 export async function cancelSwarmById(id: string): Promise<SwarmDetail> {
   const res = await fetch(`/api/swarms/${encodeURIComponent(id)}/cancel`, {
     method: "POST",
+  });
+  const data = (await res.json()) as SwarmDetail & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function resumeSwarmById(
+  id: string,
+  req?: ResumeSwarmRequest,
+): Promise<SwarmDetail> {
+  const res = await fetch(`/api/swarms/${encodeURIComponent(id)}/resume`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req ?? {}),
   });
   const data = (await res.json()) as SwarmDetail & { error?: string };
   if (!res.ok) {

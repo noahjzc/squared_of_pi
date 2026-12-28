@@ -11,6 +11,7 @@ import type {
   PostSwarmMessageRequest,
   RenameSessionRequest,
   ResolveSwarmApprovalRequest,
+  ResumeSwarmRequest,
   StartChatResponse,
   StartSwarmRequest,
   UpdateMcpServerRequest,
@@ -373,6 +374,21 @@ app.post("/api/swarms/:id/cancel", async (c) => {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to cancel swarm";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.post("/api/swarms/:id/resume", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req
+    .json()
+    .catch(() => ({}))) as Partial<ResumeSwarmRequest>;
+  try {
+    const detail = await swarmManager.resumeSwarm(id, body.message);
+    return c.json(detail);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to resume swarm";
     return c.json({ error: message }, 400);
   }
 });

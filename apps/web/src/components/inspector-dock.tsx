@@ -8,6 +8,7 @@ import type {
   GitDiffResponse,
   GitRevertRequest,
   NavigateTreeResponse,
+  SessionSummary,
   SwarmSummary,
 } from "@squared-of-pi/shared";
 import {
@@ -89,8 +90,9 @@ export interface InspectorDockProps {
   onRefreshDiff: () => Promise<void>;
   onRevertGitFile: (req: GitRevertRequest) => Promise<void>;
 
-  // Swarm
+  // Swarm & Subagents
   swarms: SwarmSummary[];
+  sessions: SessionSummary[];
   onRefreshSwarms: () => Promise<void>;
   onSelectSession: (sessionId: string) => void;
 
@@ -120,6 +122,7 @@ export function InspectorDock({
   onRefreshDiff,
   onRevertGitFile,
   swarms,
+  sessions,
   onRefreshSwarms,
   onSelectSession,
   backgroundTasks,
@@ -146,7 +149,13 @@ export function InspectorDock({
     (s) => s.status === "waiting_approval",
   ).length;
   const runningSwarms = swarms.filter((s) => s.status === "running").length;
-  const activeSwarms = waitingSwarms + runningSwarms;
+  const runningSubagents = sessions.filter(
+    (s) =>
+      !s.swarmId &&
+      Boolean(s.parentSessionId || s.subagentRole) &&
+      s.runState?.status === "running",
+  ).length;
+  const activeSwarms = waitingSwarms + runningSwarms + runningSubagents;
 
   const sessionTasks = activeSessionId
     ? backgroundTasks.filter((t) => t.sessionId === activeSessionId)
@@ -240,7 +249,7 @@ export function InspectorDock({
           >
             {waitingSwarms > 0 ? (
               <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-amber-400" />
-            ) : runningSwarms > 0 ? (
+            ) : runningSwarms > 0 || runningSubagents > 0 ? (
               <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
             ) : (
               <Network className="h-3.5 w-3.5 text-sky-400" />
@@ -321,6 +330,8 @@ export function InspectorDock({
         {activeTab === "swarm" && (
           <SwarmPanel
             swarms={swarms}
+            sessions={sessions}
+            activeSessionId={activeSessionId}
             onRefresh={onRefreshSwarms}
             onSelectSession={onSelectSession}
           />

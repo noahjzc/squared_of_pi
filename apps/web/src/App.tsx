@@ -625,9 +625,11 @@ export function App() {
     void loadWorkflows();
 
     void refreshSessions().then((list) => {
-      const latest = list[0];
-      if (latest) {
-        void handleSelectSession(latest.id);
+      const latestRoot =
+        list.find((s) => !s.swarmId && !s.parentSessionId && !s.subagentRole) ??
+        list[0];
+      if (latestRoot) {
+        void handleSelectSession(latestRoot.id);
       }
     });
 
@@ -1171,7 +1173,14 @@ export function App() {
     (s) => s.status === "waiting_approval",
   ).length;
   const runningSwarmCount = swarms.filter((s) => s.status === "running").length;
-  const activeSwarmCount = waitingSwarmCount + runningSwarmCount;
+  const runningSubagentCount = sessions.filter(
+    (s) =>
+      !s.swarmId &&
+      Boolean(s.parentSessionId || s.subagentRole) &&
+      s.runState?.status === "running",
+  ).length;
+  const activeSwarmCount =
+    waitingSwarmCount + runningSwarmCount + runningSubagentCount;
   const activeSessionRunningTasks = (
     activeSessionId
       ? backgroundTasks.filter((t) => t.sessionId === activeSessionId)
@@ -1277,12 +1286,20 @@ export function App() {
       {sidebarOpen && (
         <SessionSidebar
           sessions={sessions}
+          swarms={swarms}
           activeSessionId={activeSessionId}
           unreadResults={unreadResults}
           onCreate={() => void handleCreateSession()}
           onSelect={(id) => void handleSelectSession(id)}
           onDelete={(id) => void handleDeleteSession(id)}
           onRename={handleRenameSession}
+          onOpenSwarmPanel={(rootId) => {
+            if (activeSessionId !== rootId) {
+              void handleSelectSession(rootId);
+            }
+            updateInspector((prev) => ({ ...prev, open: true, tab: "swarm" }));
+            void loadSwarms();
+          }}
           onCollapse={handleToggleSidebar}
         />
       )}
@@ -1413,7 +1430,7 @@ export function App() {
               >
                 {waitingSwarmCount > 0 ? (
                   <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-amber-400" />
-                ) : runningSwarmCount > 0 ? (
+                ) : runningSwarmCount > 0 || runningSubagentCount > 0 ? (
                   <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
                 ) : (
                   <Network className="h-3.5 w-3.5 text-sky-400" />
@@ -1472,37 +1489,68 @@ export function App() {
           </div>
         </header>
 
-        {activeSessionSummary?.parentSessionId && (
-          <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/60 px-4 py-1.5 text-xs text-zinc-300">
-            <div className="flex items-center gap-2 truncate">
-              <span className="text-zinc-500">子会话</span>
-              {activeSessionSummary.subagentRole && (
-                <span
-                  className={cn(
-                    "rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset",
-                    SUBAGENT_ROLE_META[activeSessionSummary.subagentRole]
-                      .className,
-                  )}
-                >
-                  {SUBAGENT_ROLE_META[activeSessionSummary.subagentRole].label}
-                </span>
-              )}
-              <span className="truncate font-medium text-zinc-200">
-                {activeSessionSummary.subagentTitle ||
-                  activeSessionSummary.title}
-              </span>
+        {activeSessionSummary &&
+          (activeSessionSummary.swarmId ||
+            activeSessionSummary.parentSessionId ||
+            activeSessionSummary.subagentRole) && (
+            <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/60 px-4 py-1.5 text-xs text-zinc-300">
+              <div className="flex items-center gap-2 truncate">
+                {activeSessionSummary.swarmId ? (
+                  <>
+                    <span className="text-zinc-500">正在查看蜂群成员</span>
+                    <span className="rounded bg-sky-950/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300 ring-1 ring-inset ring-sky-800/60">
+                      @{activeSessionSummary.swarmMemberName || "member"}
+                    </span>
+                    <span className="truncate font-medium text-zinc-200">
+                      {activeSessionSummary.swarmTitle ||
+                        activeSessionSummary.title}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-zinc-500">正在查看子代理</span>
+                    {activeSessionSummary.subagentRole && (
+                      <span
+                        className={cn(
+                          "rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset",
+                          SUBAGENT_ROLE_META[activeSessionSummary.subagentRole]
+                            .className,
+                        )}
+                      >
+                        {
+                          SUBAGENT_ROLE_META[activeSessionSummary.subagentRole]
+                            .label
+                        }
+                      </span>
+                    )}
+                    <span className="truncate font-medium text-zinc-200">
+                      {activeSessionSummary.subagentTitle ||
+                        activeSessionSummary.title}
+                    </span>
+                  </>
+                )}
+              </div>
+              {(() => {
+                const parentId =
+                  activeSessionSummary.parentSessionId ??
+                  (activeSessionSummary.swarmId
+                    ? swarms.find(
+                        (sw) => sw.id === activeSessionSummary.swarmId,
+                      )?.parentSessionId
+                    : undefined);
+                if (!parentId) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectSession(parentId)}
+                    className="shrink-0 rounded-md border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-700"
+                  >
+                    ← 返回主会话
+                  </button>
+                );
+              })()}
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                void handleSelectSession(activeSessionSummary.parentSessionId!)
-              }
-              className="shrink-0 rounded-md border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-700"
-            >
-              返回主会话
-            </button>
-          </div>
-        )}
+          )}
 
         {compactNotice && (
           <div className="border-b border-zinc-800/80 bg-zinc-900/70 px-4 py-1.5 text-center text-xs text-zinc-300">
@@ -1826,6 +1874,7 @@ export function App() {
         onRefreshDiff={loadGitDiff}
         onRevertGitFile={handleRevertGitFile}
         swarms={swarms}
+        sessions={sessions}
         onRefreshSwarms={loadSwarms}
         onSelectSession={(sid) => void handleSelectSession(sid)}
         backgroundTasks={backgroundTasks}

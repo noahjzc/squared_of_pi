@@ -55,6 +55,7 @@ import {
 } from "./subagent-manager.js";
 import { createSubagentTools } from "./subagent-tools.js";
 import {
+  extractSwarmMetadataFromEntries,
   SWARM_CUSTOM_ENTRY_TYPE,
   swarmManager,
   type SwarmSessionContext,
@@ -64,6 +65,7 @@ import {
   createSwarmOrchestratorTools,
   createSwarmWorkerTools,
 } from "./swarm/swarm-tools.js";
+import { loadWorkflowPlugin } from "./swarm/workflow-loader.js";
 import { taskManager } from "./task-manager.js";
 import { createBackgroundTaskTools } from "./task-tools.js";
 import {
@@ -1198,9 +1200,38 @@ export function buildSessionSummary(session: AgentSession): SessionSummary {
 
   const runState = runManager.getRunSummary(session.sessionId);
   const subMeta = sessionMetaMap.get(session.sessionId);
+  const swarmMeta = swarmManager.getMemberMetadataBySessionId(
+    session.sessionId,
+  );
+  const fallbackSwarm = !swarmMeta
+    ? extractSwarmMetadataFromEntries(session.sessionManager.getEntries())
+    : null;
+
+  const swarmFields = swarmMeta
+    ? {
+        swarmId: swarmMeta.swarmId,
+        swarmMemberName: swarmMeta.memberName,
+        swarmRole: swarmMeta.role,
+        swarmTitle: swarmMeta.swarmTitle,
+        ...(swarmMeta.parentSessionId
+          ? { parentSessionId: swarmMeta.parentSessionId }
+          : {}),
+      }
+    : fallbackSwarm
+      ? {
+          swarmId: fallbackSwarm.swarmId,
+          swarmMemberName: fallbackSwarm.memberName,
+          swarmRole: fallbackSwarm.role,
+        }
+      : {};
+
   return {
     id: session.sessionId,
-    title: subMeta?.title || summarizeTitle(session.sessionName || firstText),
+    title:
+      subMeta?.title ||
+      (swarmMeta ? `@${swarmMeta.memberName} · ${swarmMeta.swarmTitle}` : "") ||
+      (fallbackSwarm ? `@${fallbackSwarm.memberName}` : "") ||
+      summarizeTitle(session.sessionName || firstText),
     createdAt: cached?.createdAt ?? new Date().toISOString(),
     updatedAt: cached?.updatedAt ?? new Date().toISOString(),
     messageCount: userAndAssistantCount,
@@ -1213,6 +1244,7 @@ export function buildSessionSummary(session: AgentSession): SessionSummary {
           subagentTitle: subMeta.title,
         }
       : {}),
+    ...swarmFields,
   };
 }
 
@@ -1271,6 +1303,29 @@ export async function getOrOpenSession(
     sessionMetaMap.set(sessionId, subagentMeta);
     savePersistedWorkspaceState();
   }
+
+  // Reconstruct Swarm context on reopen (e.g. Resume or Approval after restart)
+  const swarmLookup = swarmManager.getMemberMetadataBySessionId(sessionId);
+  const jsonlSwarm = extractSwarmMetadataFromEntries(entries);
+  let swarmContext: SwarmSessionContext | undefined;
+  if (swarmLookup || jsonlSwarm) {
+    const swarmId = swarmLookup?.swarmId ?? jsonlSwarm!.swarmId;
+    const memberName = swarmLookup?.memberName ?? jsonlSwarm!.memberName;
+    const role = swarmLookup?.role ?? jsonlSwarm!.role;
+    const workflowId = swarmLookup?.workflowId ?? jsonlSwarm!.workflowId;
+    const workflowInstructions =
+      role === "orchestrator"
+        ? loadWorkflowPlugin(workflowId)?.instructions
+        : undefined;
+    swarmContext = {
+      swarmId,
+      memberName,
+      role,
+      workflowId,
+      ...(workflowInstructions ? { workflowInstructions } : {}),
+    };
+  }
+
   const openCwd = targetProjects
     ? computeCommonAncestorDir(targetProjects)
     : cwd;
@@ -1281,6 +1336,7 @@ export async function getOrOpenSession(
       : SessionManager.open(filePath, sessionDir, openCwd);
   return initSessionFromManager(manager, targetProjects ?? undefined, {
     subagentMeta,
+    swarmContext,
   });
 }
 
@@ -1292,9 +1348,58 @@ export async function listSessions(): Promise<SessionSummary[]> {
   for (const info of persisted) {
     const runState = runManager.getRunSummary(info.id);
     const subMeta = sessionMetaMap.get(info.id);
+    const swarmMeta = swarmManager.getMemberMetadataBySessionId(info.id);
+    let fallbackSwarm: ReturnType<typeof extractSwarmMetadataFromEntries> =
+      null;
+    if (!swarmMeta && !subMeta && info.path && fs.existsSync(info.path)) {
+      try {
+        const raw = fs.readFileSync(info.path, "utf8");
+        if (raw.includes(SWARM_CUSTOM_ENTRY_TYPE)) {
+          const parsedEntries = raw
+            .split("\n")
+            .filter((l) => l.includes(SWARM_CUSTOM_ENTRY_TYPE))
+            .map((l) => {
+              try {
+                return JSON.parse(l) as unknown;
+              } catch {
+                return null;
+              }
+            })
+            .filter(Boolean);
+          fallbackSwarm = extractSwarmMetadataFromEntries(parsedEntries);
+        }
+      } catch {
+        // Ignore unreadable JSONL file
+      }
+    }
+
+    const swarmFields = swarmMeta
+      ? {
+          swarmId: swarmMeta.swarmId,
+          swarmMemberName: swarmMeta.memberName,
+          swarmRole: swarmMeta.role,
+          swarmTitle: swarmMeta.swarmTitle,
+          ...(swarmMeta.parentSessionId
+            ? { parentSessionId: swarmMeta.parentSessionId }
+            : {}),
+        }
+      : fallbackSwarm
+        ? {
+            swarmId: fallbackSwarm.swarmId,
+            swarmMemberName: fallbackSwarm.memberName,
+            swarmRole: fallbackSwarm.role,
+          }
+        : {};
+
     byId.set(info.id, {
       id: info.id,
-      title: subMeta?.title || summarizeTitle(info.name || info.firstMessage),
+      title:
+        subMeta?.title ||
+        (swarmMeta
+          ? `@${swarmMeta.memberName} · ${swarmMeta.swarmTitle}`
+          : "") ||
+        (fallbackSwarm ? `@${fallbackSwarm.memberName}` : "") ||
+        summarizeTitle(info.name || info.firstMessage),
       createdAt: info.created.toISOString(),
       updatedAt: info.modified.toISOString(),
       messageCount: info.messageCount,
@@ -1307,6 +1412,7 @@ export async function listSessions(): Promise<SessionSummary[]> {
             subagentTitle: subMeta.title,
           }
         : {}),
+      ...swarmFields,
     });
   }
 
@@ -1331,6 +1437,14 @@ export async function listSessions(): Promise<SessionSummary[]> {
               parentSessionId: live.parentSessionId,
               subagentRole: live.subagentRole,
               subagentTitle: live.subagentTitle,
+            }
+          : {}),
+        ...(live.swarmId
+          ? {
+              swarmId: live.swarmId,
+              swarmMemberName: live.swarmMemberName,
+              swarmRole: live.swarmRole,
+              ...(live.swarmTitle ? { swarmTitle: live.swarmTitle } : {}),
             }
           : {}),
       });

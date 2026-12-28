@@ -16,13 +16,13 @@ const StartSwarmParams = Type.Object({
   workflowId: Type.Optional(
     Type.String({
       description:
-        "Workflow plugin ID (e.g. 'tdd-delivery'). Omit for generic multi-agent collaboration.",
+        "Workflow plugin ID. Always pass 'tdd-delivery' when the user asks for TDD delivery / PR / CI workflow; omit only for generic collaboration.",
     }),
   ),
   projects: Type.Optional(
     Type.Array(Type.String(), {
       description:
-        "Optional list of workspace project paths to scope the Swarm to (defaults to current session projects).",
+        "Optional list of workspace projects to scope the Swarm to (use absolute path or exact project name in current workspace, e.g. ['Trading']; defaults to current session projects).",
     }),
   ),
   autoApprove: Type.Optional(
@@ -84,7 +84,8 @@ const SwarmAddWorkerParams = Type.Object({
   }),
   projects: Type.Optional(
     Type.Array(Type.String(), {
-      description: "Optional project paths subset for this worker.",
+      description:
+        "Optional subset of Swarm projects (use absolute path or project name in the Swarm's workspace; defaults to all Swarm projects).",
     }),
   ),
   model: Type.Optional(

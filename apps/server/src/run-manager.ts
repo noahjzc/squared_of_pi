@@ -224,6 +224,7 @@ export class RunManager {
     sessionId: string,
     notificationText: string,
     resolveSession: () => Promise<RunnableSession | null>,
+    options?: StartRunOptions,
   ): Promise<"woke" | "queued" | "skipped"> {
     const active = this.activeRuns.get(sessionId);
     if (active && active.status === "running") {
@@ -237,7 +238,7 @@ export class RunManager {
     }
 
     try {
-      this.startRun(session, notificationText);
+      this.startRun(session, notificationText, options);
       return "woke";
     } catch (err) {
       if (err instanceof RunConflictError) {

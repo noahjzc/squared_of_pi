@@ -9,9 +9,14 @@ import {
   getWorkspaceInfo,
   setWorkspaceProjects,
 } from "../src/pi-runtime.js";
-import { type RunnableSession, runManager } from "../src/run-manager.js";
+import {
+  type RunnableSession,
+  runManager,
+  type StartRunOptions,
+} from "../src/run-manager.js";
 import {
   parseBoardMentions,
+  resolveSwarmProjects,
   SwarmManager,
   swarmManager,
 } from "../src/swarm/swarm-manager.js";
@@ -340,6 +345,233 @@ describe("Workflow Loader & Swarm Runtime", () => {
       await setWorkspaceProjects({
         projects: originalWorkspace.projects.map((p) => p.path),
       });
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("resolveSwarmProjects resolves basename, relative subpath, absolute path, and rejects invalid paths without process.cwd() fallback", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-swarm-proj-"));
+    const tradingDir = path.join(tmpRoot, "Trading");
+    const financeDir = path.join(tmpRoot, "Finance");
+    const subModule = path.join(tradingDir, "domain");
+    fs.mkdirSync(subModule, { recursive: true });
+    fs.mkdirSync(financeDir, { recursive: true });
+
+    try {
+      const baseProjects = [tradingDir, financeDir];
+
+      // Omitted -> returns validated baseProjects
+      assert.deepEqual(
+        resolveSwarmProjects(undefined, baseProjects),
+        baseProjects,
+      );
+
+      // Relative basename match (exact + case-insensitive)
+      assert.deepEqual(resolveSwarmProjects(["Trading"], baseProjects), [
+        tradingDir,
+      ]);
+      assert.deepEqual(resolveSwarmProjects(["./trading"], baseProjects), [
+        tradingDir,
+      ]);
+
+      // Relative subpath resolved against workspace common ancestor
+      assert.deepEqual(
+        resolveSwarmProjects(["Trading/domain"], baseProjects),
+        [subModule],
+      );
+
+      // Valid absolute path
+      assert.deepEqual(resolveSwarmProjects([financeDir], baseProjects), [
+        financeDir,
+      ]);
+
+      // Non-existent path throws clear error listing available projects
+      assert.throws(
+        () => resolveSwarmProjects(["NonExistentRepo"], baseProjects),
+        /Invalid project path "NonExistentRepo"/,
+      );
+
+      // Does NOT fall back to process.cwd() (e.g. "src" inside apps/server)
+      assert.throws(
+        () => resolveSwarmProjects(["src"], baseProjects),
+        /Invalid project path "src"/,
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-notifies @orchestrator on worker abnormal/silent exit, closes orchestrator lifecycle cleanly, recovers orphans on startup, and supports resumeSwarm()", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-swarm-life-"));
+    const swarmsDir = path.join(tmpRoot, "swarms");
+    const sessions = new Map<string, MockSwarmSession>();
+    const runOptionsBySession = new Map<string, StartRunOptions>();
+    const liveStatuses = new Map<string, "running" | "done" | "error">();
+    const woken: Array<{ sessionId: string; text: string }> = [];
+    let counter = 0;
+
+    const createHooks = () => ({
+      getSwarmsRootDir: () => swarmsDir,
+      getActiveWorkspaceProjects: () => [tmpRoot],
+      getSessionProjects: () => [tmpRoot],
+      getSession: async (id: string) => sessions.get(id) ?? null,
+      deleteSession: async (id: string) => sessions.delete(id),
+      createSwarmMemberSession: async ({
+        context,
+      }: {
+        context: { memberName: string };
+      }) => {
+        const s = new MockSwarmSession(
+          `sess-${context.memberName}-${++counter}`,
+        );
+        sessions.set(s.sessionId, s);
+        return s;
+      },
+      startMemberRun: (
+        session: RunnableSession,
+        _prompt: string,
+        opts?: StartRunOptions,
+      ) => {
+        if (opts) runOptionsBySession.set(session.sessionId, opts);
+        liveStatuses.set(session.sessionId, "running");
+        return `run-${session.sessionId}`;
+      },
+      abortMemberRun: async (sid: string) => {
+        liveStatuses.set(sid, "done");
+        return true;
+      },
+      getMemberRunSummary: (sid: string) => {
+        const st = liveStatuses.get(sid);
+        if (!st) return undefined;
+        return {
+          runId: `run-${sid}`,
+          status: st,
+          startedAt: new Date().toISOString(),
+        };
+      },
+      emitGlobalSwarmUpdate: () => {},
+      notifySession: async (
+        sessionId: string,
+        text: string,
+        _resolve: () => Promise<RunnableSession | null>,
+        opts?: StartRunOptions,
+      ) => {
+        woken.push({ sessionId, text });
+        if (opts) runOptionsBySession.set(sessionId, opts);
+        return "woke" as const;
+      },
+    });
+
+    try {
+      const mgr = new SwarmManager();
+      mgr.configureHooks(createHooks());
+
+      const detail = await mgr.startSwarm({
+        title: "Lifecycle Swarm",
+        workflowId: "tdd-delivery",
+        spec: "Test lifecycle closure",
+      });
+      const swarmId = detail.swarm.id;
+      const orchId = detail.members[0]!.sessionId;
+
+      const coder = await mgr.addWorker(swarmId, {
+        name: "coder",
+        role: "coder",
+        brief: "Implement feature",
+      });
+
+      // 1) Orchestrator exits cleanly while coder is STILL running -> swarm MUST remain "running"
+      liveStatuses.set(orchId, "done");
+      runOptionsBySession.get(orchId)?.onFinished?.({
+        sessionId: orchId,
+        runId: "r1",
+        status: "done",
+        aborted: false,
+        manualAbort: false,
+        maxTurnsReached: false,
+        assistantText: "Waiting for coder",
+        toolCount: 1,
+      });
+      assert.equal(mgr.getSwarmDetail(swarmId)?.swarm.status, "running");
+
+      // 2) Worker exits silently (without posting to board) -> auto-notifies @orchestrator
+      woken.length = 0;
+      liveStatuses.set(coder.sessionId, "done");
+      runOptionsBySession.get(coder.sessionId)?.onFinished?.({
+        sessionId: coder.sessionId,
+        runId: "r2",
+        status: "done",
+        aborted: false,
+        manualAbort: false,
+        maxTurnsReached: false,
+        assistantText: "Forgot to post",
+        toolCount: 2,
+      });
+      // Wait a microtask for async postMessage inside onFinished
+      await new Promise((r) => setTimeout(r, 10));
+      assert.ok(
+        woken.some(
+          (w) =>
+            w.sessionId === orchId && w.text.includes("[worker_stopped]"),
+        ),
+      );
+
+      // 3) Orchestrator exits cleanly while NO worker is running -> swarm transitions to "failed"
+      liveStatuses.set(orchId, "done");
+      runOptionsBySession.get(orchId)?.onFinished?.({
+        sessionId: orchId,
+        runId: "r3",
+        status: "done",
+        aborted: false,
+        manualAbort: false,
+        maxTurnsReached: false,
+        assistantText: "Done without calling swarm_complete",
+        toolCount: 0,
+      });
+      const failedDetail = mgr.getSwarmDetail(swarmId);
+      assert.equal(failedDetail?.swarm.status, "failed");
+      assert.match(
+        failedDetail?.swarm.error ?? "",
+        /Orchestrator exited without calling swarm_complete/,
+      );
+
+      // 4) resumeSwarm() transitions failed -> running and wakes @orchestrator
+      woken.length = 0;
+      const resumed = await mgr.resumeSwarm(swarmId, "请继续完成 PR 阶段");
+      assert.equal(resumed.swarm.status, "running");
+      assert.equal(resumed.swarm.error, undefined);
+      assert.ok(
+        woken.some(
+          (w) =>
+            w.sessionId === orchId && w.text.includes("请继续完成 PR 阶段"),
+        ),
+      );
+
+      // 5) Create a second swarm paused in waiting_approval, then simulate server restart!
+      const waitingSwarm = await mgr.startSwarm({
+        title: "Approval Swarm",
+        workflowId: "tdd-delivery",
+        spec: "Needs approval",
+        autoApprove: false,
+      });
+      await mgr.requestApproval(waitingSwarm.swarm.id, {
+        stageId: "APPROVE_MERGE",
+        title: "Merge PR",
+        summary: "Green",
+      });
+
+      const reloaded = new SwarmManager();
+      reloaded.configureHooks(createHooks());
+
+      // Previously "running" swarm must be recovered as "failed" with restart error
+      const recoveredRunning = reloaded.getSwarmDetail(swarmId);
+      assert.equal(recoveredRunning?.swarm.status, "failed");
+      assert.match(recoveredRunning?.swarm.error ?? "", /服务重启/);
+
+      // Previously "waiting_approval" swarm MUST remain "waiting_approval"
+      const recoveredWaiting = reloaded.getSwarmDetail(waitingSwarm.swarm.id);
+      assert.equal(recoveredWaiting?.swarm.status, "waiting_approval");
+    } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
