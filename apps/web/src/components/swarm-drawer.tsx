@@ -30,11 +30,13 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-export interface SwarmDrawerProps {
+export interface SwarmPanelProps {
   swarms: SwarmSummary[];
   onRefresh: () => Promise<void>;
   onSelectSession: (sessionId: string) => void;
 }
+
+export type SwarmDrawerProps = SwarmPanelProps;
 
 const SWARM_STATUS_META: Record<
   SwarmStatus,
@@ -103,12 +105,11 @@ function formatTime(iso: string): string {
   });
 }
 
-export function SwarmDrawer({
+export function SwarmPanel({
   swarms,
   onRefresh,
   onSelectSession,
-}: SwarmDrawerProps) {
-  const [open, setOpen] = useState(false);
+}: SwarmPanelProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SwarmDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -121,13 +122,6 @@ export function SwarmDrawer({
   const [boardInput, setBoardInput] = useState("");
   const [postingMessage, setPostingMessage] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
-
-  const waitingCount = swarms.filter(
-    (s) => s.status === "waiting_approval",
-  ).length;
-  const runningCount = swarms.filter((s) => s.status === "running").length;
-  const activeCount = waitingCount + runningCount;
-  const badgeCount = activeCount > 0 ? activeCount : swarms.length;
 
   const loadDetail = useCallback(async (id: string) => {
     setLoadingDetail(true);
@@ -142,9 +136,7 @@ export function SwarmDrawer({
     }
   }, []);
 
-  // Auto-select first swarm when opening or when list updates
   useEffect(() => {
-    if (!open) return;
     if (selectedId && swarms.some((s) => s.id === selectedId)) {
       return;
     }
@@ -159,22 +151,14 @@ export function SwarmDrawer({
       setSelectedId(null);
       setDetail(null);
     }
-  }, [open, swarms, selectedId, loadDetail]);
+  }, [swarms, selectedId, loadDetail]);
 
-  // Live refresh open detail whenever matching swarm summary updates via SSE
   const selectedSummary = swarms.find((s) => s.id === selectedId);
   const selectedUpdatedAt = selectedSummary?.updatedAt;
   useEffect(() => {
-    if (!open || !selectedId || !selectedUpdatedAt) return;
+    if (!selectedId || !selectedUpdatedAt) return;
     void loadDetail(selectedId);
-  }, [open, selectedId, selectedUpdatedAt, loadDetail]);
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    setOpen(nextOpen);
-    if (nextOpen) {
-      void onRefresh();
-    }
-  };
+  }, [selectedId, selectedUpdatedAt, loadDetail]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -259,7 +243,291 @@ export function SwarmDrawer({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={handleOpenChange}>
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Compact swarm selector + refresh */}
+      <div className="flex items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/30 px-3 py-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+          {swarms.length === 0 ? (
+            <span className="text-xs text-zinc-500">暂无蜂群任务</span>
+          ) : (
+            swarms.map((item) => {
+              const meta = SWARM_STATUS_META[item.status];
+              const selected = item.id === selectedId;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedId(item.id);
+                    void loadDetail(item.id);
+                  }}
+                  className={cn(
+                    "inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition",
+                    selected
+                      ? "border-zinc-700 bg-zinc-800 text-zinc-100"
+                      : "border-zinc-800/80 bg-zinc-900/50 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
+                  )}
+                >
+                  <span className="max-w-[120px] truncate font-medium">
+                    {item.title}
+                  </span>
+                  <span
+                    className={cn(
+                      "rounded px-1 py-0.2 text-[9px] font-medium ring-1 ring-inset",
+                      meta.className,
+                    )}
+                  >
+                    {meta.label}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <Button
+          onClick={() => void handleRefresh()}
+          disabled={refreshing}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+        >
+          <RefreshCw className={cn("h-3 w-3", refreshing && "animate-spin")} />
+          刷新
+        </Button>
+      </div>
+
+      {error && (
+        <div className="border-b border-rose-900/80 bg-rose-950/50 px-3 py-1.5 text-xs text-rose-300">
+          {error}
+        </div>
+      )}
+
+      {detail ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {/* Header + Cancel/Delete */}
+          <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/40 px-3 py-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-xs font-semibold text-zinc-100">
+                  {detail.swarm.title}
+                </span>
+                <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                  {detail.swarm.workflowId}
+                </span>
+              </div>
+              <div className="mt-0.5 text-[10px] text-zinc-500">
+                {detail.swarm.id} · autoApprove=
+                {detail.swarm.autoApprove ? "true" : "false"}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {(detail.swarm.status === "running" ||
+                detail.swarm.status === "waiting_approval") && (
+                <Button
+                  onClick={() => void handleCancel(detail.swarm.id)}
+                  disabled={busyAction}
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-800/70 bg-rose-950/50 px-2 py-0.5 text-[11px] text-rose-200 transition hover:bg-rose-900/60 disabled:opacity-40"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  取消
+                </Button>
+              )}
+              <Button
+                onClick={() => void handleDelete(detail.swarm.id)}
+                disabled={busyAction}
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-400 transition hover:bg-zinc-800 hover:text-rose-300 disabled:opacity-40"
+              >
+                <Trash2 className="h-3 w-3" />
+                删除
+              </Button>
+            </div>
+          </div>
+
+          {/* Stage pipeline */}
+          {detail.stages.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 border-b border-zinc-800/80 bg-zinc-950 px-3 py-2">
+              {detail.stages.map((stage) => (
+                <div
+                  key={stage.id}
+                  title={stage.note || stage.id}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px]",
+                    stage.status === "done"
+                      ? "border-emerald-900/70 bg-emerald-950/30 text-emerald-200"
+                      : stage.status === "in_progress"
+                        ? "border-amber-800/70 bg-amber-950/40 text-amber-200"
+                        : stage.status === "failed"
+                          ? "border-rose-900/70 bg-rose-950/40 text-rose-200"
+                          : "border-zinc-800 bg-zinc-900/50 text-zinc-500",
+                  )}
+                >
+                  {renderStageIcon(stage.status)}
+                  <span>{stage.label}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Approval Gate Card */}
+          {detail.swarm.status === "waiting_approval" &&
+            detail.swarm.pendingApproval && (
+              <div className="border-b border-amber-800/70 bg-amber-950/30 px-3 py-2.5">
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="text-xs font-semibold text-amber-200">
+                      待人工审批：{detail.swarm.pendingApproval.title}
+                    </div>
+                    <div className="whitespace-pre-wrap text-xs text-amber-100/90">
+                      {detail.swarm.pendingApproval.summary}
+                    </div>
+                    <input
+                      type="text"
+                      value={approvalComment}
+                      onChange={(e) => setApprovalComment(e.target.value)}
+                      placeholder="可选审批备注或驳回意见..."
+                      className="w-full rounded-md border border-amber-800/60 bg-zinc-950/80 px-2.5 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
+                    />
+                    <div className="flex items-center gap-2">
+                      <Button
+                        onClick={() => void handleApproval("approved")}
+                        disabled={resolvingApproval}
+                        className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-40"
+                      >
+                        批准继续
+                      </Button>
+                      <Button
+                        onClick={() => void handleApproval("rejected")}
+                        disabled={resolvingApproval}
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-800 bg-rose-950/80 px-3 py-1 text-xs font-medium text-rose-200 transition hover:bg-rose-900 disabled:opacity-40"
+                      >
+                        驳回并反馈
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+          {/* Member pills */}
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-800/80 bg-zinc-900/20 px-3 py-1.5">
+            <span className="text-[10px] text-zinc-500">成员:</span>
+            {detail.members.map((m) => (
+              <button
+                key={m.name}
+                type="button"
+                onClick={() => onSelectSession(m.sessionId)}
+                title={`点击查看 @${m.name} (${m.role}) 完整会话记录`}
+                className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800"
+              >
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    m.status === "running"
+                      ? "animate-pulse bg-emerald-400"
+                      : m.status === "killed"
+                        ? "bg-zinc-600"
+                        : m.status === "error"
+                          ? "bg-rose-400"
+                          : "bg-sky-400",
+                  )}
+                />
+                <span className="font-mono">@{m.name}</span>
+                <span className="text-[9px] text-zinc-500">{m.role}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Shared Message Board */}
+          <div className="flex-1 space-y-2 overflow-y-auto p-3">
+            {loadingDetail && detail.messages.length === 0 ? (
+              <div className="py-10 text-center text-xs text-zinc-500">
+                加载板报中...
+              </div>
+            ) : (
+              detail.messages.map((msg) => (
+                <div
+                  key={msg.seq}
+                  className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-2.5"
+                >
+                  <div className="mb-1 flex items-center justify-between text-[11px]">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-zinc-500">
+                        #{msg.seq}
+                      </span>
+                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-200">
+                        @{msg.from}
+                      </span>
+                    </div>
+                    <span className="font-mono text-[10px] text-zinc-500">
+                      {formatTime(msg.timestamp)}
+                    </span>
+                  </div>
+                  <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-200">
+                    {renderHighlightedText(msg.text)}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Human interjection input */}
+          <div className="flex items-center gap-2 border-t border-zinc-800 bg-zinc-900/40 p-2.5">
+            <input
+              type="text"
+              value={boardInput}
+              onChange={(e) => setBoardInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void handlePostMessage();
+                }
+              }}
+              placeholder="向板报留言（例：@orchestrator 优先修复单元测试）"
+              className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+            />
+            <Button
+              onClick={() => void handlePostMessage()}
+              disabled={!boardInput.trim() || postingMessage}
+              className="inline-flex items-center gap-1 rounded-lg bg-zinc-100 px-2.5 py-1.5 text-xs font-medium text-zinc-900 transition hover:bg-zinc-200 disabled:opacity-40"
+            >
+              <Send className="h-3.5 w-3.5" />
+              发送
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-1 items-center justify-center p-6 text-xs text-zinc-500">
+          {loadingDetail
+            ? "加载蜂群详情中..."
+            : "暂无活跃蜂群任务，可在对话中让 Pi 启动 TDD 交付蜂群"}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SwarmDrawer({
+  swarms,
+  onRefresh,
+  onSelectSession,
+}: SwarmDrawerProps) {
+  const [open, setOpen] = useState(false);
+  const waitingCount = swarms.filter(
+    (s) => s.status === "waiting_approval",
+  ).length;
+  const runningCount = swarms.filter((s) => s.status === "running").length;
+  const activeCount = waitingCount + runningCount;
+  const badgeCount = activeCount > 0 ? activeCount : swarms.length;
+
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) void onRefresh();
+      }}
+    >
       <Dialog.Trigger
         className={cn(
           "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition",
@@ -279,16 +547,7 @@ export function SwarmDrawer({
         )}
         <span>蜂群</span>
         {badgeCount > 0 && (
-          <span
-            className={cn(
-              "rounded px-1 py-0.2 font-mono text-[10px]",
-              waitingCount > 0
-                ? "bg-amber-500/20 text-amber-200"
-                : runningCount > 0
-                  ? "bg-emerald-500/20 text-emerald-200"
-                  : "bg-zinc-800 text-zinc-400",
-            )}
-          >
+          <span className="rounded bg-zinc-800 px-1 py-0.2 font-mono text-[10px]">
             {badgeCount}
           </span>
         )}
@@ -302,297 +561,18 @@ export function SwarmDrawer({
               <Network className="h-4 w-4 text-sky-400" />
               蜂群协作面板 (Swarm)
             </Dialog.Title>
-
-            <div className="flex items-center gap-1.5">
-              <Button
-                onClick={() => void handleRefresh()}
-                disabled={refreshing}
-                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
-              >
-                <RefreshCw
-                  className={cn("h-3 w-3", refreshing && "animate-spin")}
-                />
-                刷新
-              </Button>
-              <Dialog.Close className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100">
-                <X className="h-4 w-4" />
-              </Dialog.Close>
-            </div>
+            <Dialog.Close className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100">
+              <X className="h-4 w-4" />
+            </Dialog.Close>
           </div>
-
-          {error && (
-            <div className="border-b border-rose-900/80 bg-rose-950/50 px-4 py-1.5 text-xs text-rose-300">
-              {error}
-            </div>
-          )}
-
-          <div className="flex min-h-0 flex-1">
-            {/* Swarm list */}
-            <div className="w-56 shrink-0 overflow-y-auto border-r border-zinc-800 p-2">
-              {swarms.length === 0 ? (
-                <p className="px-2 py-10 text-center text-xs text-zinc-500">
-                  暂无蜂群任务
-                </p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {swarms.map((item) => {
-                    const meta = SWARM_STATUS_META[item.status];
-                    const selected = item.id === selectedId;
-                    return (
-                      <li key={item.id}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedId(item.id);
-                            void loadDetail(item.id);
-                          }}
-                          className={cn(
-                            "flex w-full flex-col gap-1 rounded-lg border p-2 text-left transition",
-                            selected
-                              ? "border-zinc-700 bg-zinc-900 text-zinc-100"
-                              : "border-transparent bg-zinc-900/40 text-zinc-300 hover:bg-zinc-900/80",
-                          )}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="truncate text-xs font-medium">
-                              {item.title}
-                            </span>
-                            <span
-                              className={cn(
-                                "shrink-0 rounded px-1 py-0.5 text-[10px] font-medium ring-1 ring-inset",
-                                meta.className,
-                              )}
-                            >
-                              {meta.label}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between text-[10px] text-zinc-500">
-                            <span className="truncate font-mono">
-                              {item.workflowId}
-                            </span>
-                            <span>{item.messageCount} 条板报</span>
-                          </div>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-
-            {/* Detail pane */}
-            <div className="flex min-w-0 flex-1 flex-col">
-              {detail ? (
-                <>
-                  {/* Top summary + actions */}
-                  <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/40 px-4 py-2.5">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-semibold text-zinc-100">
-                          {detail.swarm.title}
-                        </span>
-                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                          {detail.swarm.workflowId}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-zinc-500">
-                        {detail.swarm.id} · autoApprove=
-                        {detail.swarm.autoApprove ? "true" : "false"}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {(detail.swarm.status === "running" ||
-                        detail.swarm.status === "waiting_approval") && (
-                        <Button
-                          onClick={() => void handleCancel(detail.swarm.id)}
-                          disabled={busyAction}
-                          className="inline-flex items-center gap-1 rounded-md border border-rose-800/70 bg-rose-950/50 px-2 py-1 text-[11px] text-rose-200 transition hover:bg-rose-900/60 disabled:opacity-40"
-                        >
-                          <Square className="h-3 w-3 fill-current" />
-                          取消
-                        </Button>
-                      )}
-                      <Button
-                        onClick={() => void handleDelete(detail.swarm.id)}
-                        disabled={busyAction}
-                        className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-400 transition hover:bg-zinc-800 hover:text-rose-300 disabled:opacity-40"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        删除
-                      </Button>
-                    </div>
-                  </div>
-
-                  {/* Stage pipeline strip */}
-                  {detail.stages.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-800/80 bg-zinc-950 px-4 py-2.5">
-                      {detail.stages.map((stage) => (
-                        <div
-                          key={stage.id}
-                          title={stage.note || stage.id}
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px]",
-                            stage.status === "done"
-                              ? "border-emerald-900/70 bg-emerald-950/30 text-emerald-200"
-                              : stage.status === "in_progress"
-                                ? "border-amber-800/70 bg-amber-950/40 text-amber-200"
-                                : stage.status === "failed"
-                                  ? "border-rose-900/70 bg-rose-950/40 text-rose-200"
-                                  : "border-zinc-800 bg-zinc-900/50 text-zinc-500",
-                          )}
-                        >
-                          {renderStageIcon(stage.status)}
-                          <span>{stage.label}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Approval Gate Card */}
-                  {detail.swarm.status === "waiting_approval" &&
-                    detail.swarm.pendingApproval && (
-                      <div className="border-b border-amber-800/70 bg-amber-950/30 px-4 py-3">
-                        <div className="flex items-start gap-2">
-                          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                          <div className="min-w-0 flex-1 space-y-2">
-                            <div className="text-xs font-semibold text-amber-200">
-                              待人工审批：{detail.swarm.pendingApproval.title}
-                            </div>
-                            <div className="whitespace-pre-wrap text-xs text-amber-100/90">
-                              {detail.swarm.pendingApproval.summary}
-                            </div>
-                            <input
-                              type="text"
-                              value={approvalComment}
-                              onChange={(e) =>
-                                setApprovalComment(e.target.value)
-                              }
-                              placeholder="可选审批备注或驳回意见..."
-                              className="w-full rounded-md border border-amber-800/60 bg-zinc-950/80 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
-                            />
-                            <div className="flex items-center gap-2">
-                              <Button
-                                onClick={() => void handleApproval("approved")}
-                                disabled={resolvingApproval}
-                                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-40"
-                              >
-                                批准继续
-                              </Button>
-                              <Button
-                                onClick={() => void handleApproval("rejected")}
-                                disabled={resolvingApproval}
-                                className="inline-flex items-center gap-1 rounded-md border border-rose-800 bg-rose-950/80 px-3 py-1 text-xs font-medium text-rose-200 transition hover:bg-rose-900 disabled:opacity-40"
-                              >
-                                驳回并反馈
-                              </Button>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                  {/* Member pills */}
-                  <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-800/80 bg-zinc-900/20 px-4 py-2">
-                    <span className="text-[11px] text-zinc-500">成员:</span>
-                    {detail.members.map((m) => (
-                      <button
-                        key={m.name}
-                        type="button"
-                        onClick={() => {
-                          setOpen(false);
-                          onSelectSession(m.sessionId);
-                        }}
-                        title={`点击查看 @${m.name} (${m.role}) 完整会话记录`}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900 px-2.5 py-0.5 text-[11px] text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800"
-                      >
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            m.status === "running"
-                              ? "animate-pulse bg-emerald-400"
-                              : m.status === "killed"
-                                ? "bg-zinc-600"
-                                : m.status === "error"
-                                  ? "bg-rose-400"
-                                  : "bg-sky-400",
-                          )}
-                        />
-                        <span className="font-mono">@{m.name}</span>
-                        <span className="text-[10px] text-zinc-500">
-                          {m.role}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Shared Message Board */}
-                  <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
-                    {loadingDetail && detail.messages.length === 0 ? (
-                      <div className="py-10 text-center text-xs text-zinc-500">
-                        加载板报中...
-                      </div>
-                    ) : (
-                      detail.messages.map((msg) => (
-                        <div
-                          key={msg.seq}
-                          className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-2.5"
-                        >
-                          <div className="mb-1 flex items-center justify-between text-[11px]">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono text-zinc-500">
-                                #{msg.seq}
-                              </span>
-                              <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-200">
-                                @{msg.from}
-                              </span>
-                            </div>
-                            <span className="font-mono text-[10px] text-zinc-500">
-                              {formatTime(msg.timestamp)}
-                            </span>
-                          </div>
-                          <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-200">
-                            {renderHighlightedText(msg.text)}
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  {/* Human interjection input */}
-                  <div className="flex items-center gap-2 border-t border-zinc-800 bg-zinc-900/40 p-3">
-                    <input
-                      type="text"
-                      value={boardInput}
-                      onChange={(e) => setBoardInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          void handlePostMessage();
-                        }
-                      }}
-                      placeholder="向板报留言（例：@orchestrator 优先修复单元测试）"
-                      className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
-                    />
-                    <Button
-                      onClick={() => void handlePostMessage()}
-                      disabled={!boardInput.trim() || postingMessage}
-                      className="inline-flex items-center gap-1 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-900 transition hover:bg-zinc-200 disabled:opacity-40"
-                    >
-                      <Send className="h-3.5 w-3.5" />
-                      发送
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
-                  {loadingDetail
-                    ? "加载蜂群详情中..."
-                    : "选择一个蜂群任务查看阶段进度与共享板报"}
-                </div>
-              )}
-            </div>
-          </div>
+          <SwarmPanel
+            swarms={swarms}
+            onRefresh={onRefresh}
+            onSelectSession={(sid) => {
+              setOpen(false);
+              onSelectSession(sid);
+            }}
+          />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

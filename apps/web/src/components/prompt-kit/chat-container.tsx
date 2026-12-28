@@ -1,6 +1,7 @@
 import { cn } from "@/lib/utils";
+import { ArrowDown } from "lucide-react";
 import type { HTMLAttributes, ReactNode } from "react";
-import { StickToBottom } from "use-stick-to-bottom";
+import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
 export interface ChatContainerRootProps {
   children: ReactNode;
@@ -53,5 +54,28 @@ export function ChatContainerScrollAnchor({
       className={cn("h-px w-full shrink-0 scroll-mt-4", className)}
       aria-hidden="true"
     />
+  );
+}
+
+export function ChatScrollToBottomButton({
+  className,
+}: {
+  className?: string;
+}) {
+  const { isAtBottom, scrollToBottom } = useStickToBottomContext();
+  if (isAtBottom) return null;
+
+  return (
+    <button
+      type="button"
+      onClick={() => void scrollToBottom()}
+      className={cn(
+        "sticky bottom-3 left-1/2 z-20 mx-auto inline-flex -translate-x-1/2 items-center gap-1 rounded-full border border-zinc-700/90 bg-zinc-900/95 px-3 py-1 text-xs font-medium text-zinc-200 shadow-lg backdrop-blur transition hover:border-zinc-600 hover:bg-zinc-800",
+        className,
+      )}
+    >
+      <ArrowDown className="h-3.5 w-3.5" />
+      回到底部
+    </button>
   );
 }

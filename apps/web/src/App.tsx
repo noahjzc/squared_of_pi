@@ -11,6 +11,7 @@ import {
   ChatContainerContent,
   ChatContainerRoot,
   ChatContainerScrollAnchor,
+  ChatScrollToBottomButton,
 } from "@/components/prompt-kit/chat-container";
 import { Message, MessageContent } from "@/components/prompt-kit/message";
 import {
@@ -20,17 +21,20 @@ import {
 } from "@/components/prompt-kit/prompt-input";
 import { Reasoning } from "@/components/prompt-kit/reasoning";
 import { ToolActivityGroup } from "@/components/prompt-kit/tool-group";
-import { GitDiffDrawer } from "@/components/git-diff-drawer";
+import {
+  InspectorDock,
+  type InspectorState,
+  type InspectorTab,
+  loadInspectorState,
+  saveInspectorState,
+} from "@/components/inspector-dock";
 import { McpPicker } from "@/components/mcp-picker";
 import { ModelPicker } from "@/components/model-picker";
 import {
   SessionSidebar,
   SUBAGENT_ROLE_META,
 } from "@/components/session-sidebar";
-import { SessionTreeDrawer } from "@/components/session-tree-drawer";
 import { SkillsPicker } from "@/components/skills-picker";
-import { SwarmDrawer } from "@/components/swarm-drawer";
-import { TasksDrawer } from "@/components/tasks-drawer";
 import { WorkspacePicker } from "@/components/workspace-picker";
 import {
   compactSessionById,
@@ -73,7 +77,17 @@ import type {
   UpdateSkillsRequest,
   WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
-import { ArrowUp, Loader2, Minimize2, Play, Square } from "lucide-react";
+import {
+  ArrowUp,
+  GitCompareArrows,
+  GitFork,
+  Loader2,
+  Minimize2,
+  Network,
+  Play,
+  Square,
+  Terminal,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 function formatCompactTokens(n: number | null): string {
@@ -103,6 +117,9 @@ function formatStreamPhase(
 export function App() {
   const [displaySettings, setDisplaySettings] = useState<DisplaySettings>(() =>
     loadDisplaySettings(),
+  );
+  const [inspector, setInspector] = useState<InspectorState>(() =>
+    loadInspectorState(),
   );
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [workspaceSkills, setWorkspaceSkills] =
@@ -833,12 +850,49 @@ export function App() {
     saveDisplaySettings(next);
   };
 
+  const updateInspector = useCallback(
+    (updater: (prev: InspectorState) => InspectorState) => {
+      setInspector((prev) => {
+        const next = updater(prev);
+        saveInspectorState(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleToggleInspectorTab = useCallback(
+    (tab: InspectorTab) => {
+      updateInspector((prev) =>
+        prev.open && prev.tab === tab
+          ? { ...prev, open: false }
+          : { ...prev, open: true, tab },
+      );
+      if (tab === "diff") void loadGitDiff();
+      if (tab === "swarm") void loadSwarms();
+      if (tab === "tasks") void loadBackgroundTasks();
+    },
+    [updateInspector, loadGitDiff, loadSwarms, loadBackgroundTasks],
+  );
+
   const usagePercent = contextUsage?.percent ?? 0;
   const chatMaxWidth = getChatContainerMaxWidth(displaySettings.chatWidth);
   const activeSessionSummary = sessions.find((s) => s.id === activeSessionId);
 
+  const diffCount = gitDiff?.totalFiles ?? 0;
+  const waitingSwarmCount = swarms.filter(
+    (s) => s.status === "waiting_approval",
+  ).length;
+  const runningSwarmCount = swarms.filter((s) => s.status === "running").length;
+  const activeSwarmCount = waitingSwarmCount + runningSwarmCount;
+  const activeSessionRunningTasks = (
+    activeSessionId
+      ? backgroundTasks.filter((t) => t.sessionId === activeSessionId)
+      : backgroundTasks
+  ).filter((t) => t.status === "running").length;
+
   return (
-    <div className="flex h-screen bg-zinc-950 text-zinc-100">
+    <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
       <SessionSidebar
         sessions={sessions}
         activeSessionId={activeSessionId}
@@ -849,8 +903,8 @@ export function App() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 px-4">
-          <div className="flex items-center gap-2">
+        <header className="flex h-12 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-zinc-800/80 px-3">
+          <div className="flex shrink-0 items-center gap-1.5">
             {health?.cwd && (
               <WorkspacePicker
                 cwd={health.cwd}
@@ -870,44 +924,20 @@ export function App() {
               onRefresh={loadMcpServers}
               onUpdate={handleUpdateMcpServer}
             />
-            <GitDiffDrawer
-              data={gitDiff}
-              disabled={isStreaming || isCompacting}
-              onRefresh={loadGitDiff}
-              onRevert={handleRevertGitFile}
-            />
-            <TasksDrawer
-              tasks={backgroundTasks}
-              activeSessionId={activeSessionId}
-              onRefresh={loadBackgroundTasks}
-              onKill={handleKillBackgroundTask}
-            />
-            <SwarmDrawer
-              swarms={swarms}
-              onRefresh={loadSwarms}
-              onSelectSession={(sid) => void handleSelectSession(sid)}
-            />
-            {activeSessionId && (
-              <SessionTreeDrawer
-                sessionId={activeSessionId}
-                disabled={isStreaming || isCompacting}
-                onNavigate={handleNavigateTree}
-              />
-            )}
           </div>
 
-          <div className="flex items-center gap-3 text-xs">
+          <div className="flex shrink-0 items-center gap-2 text-xs">
             {contextUsage && (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <div className="flex flex-col items-end">
-                  <span className="font-mono text-[11px] text-zinc-300">
+                  <span className="font-mono text-[10px] text-zinc-300">
                     {formatCompactTokens(contextUsage.tokens)} /{" "}
                     {formatCompactTokens(contextUsage.contextWindow)}
                     {contextUsage.percent !== null
-                      ? ` (${contextUsage.percent.toFixed(1)}%)`
+                      ? ` (${contextUsage.percent.toFixed(0)}%)`
                       : ""}
                   </span>
-                  <div className="mt-0.5 h-1 w-24 overflow-hidden rounded-full bg-zinc-800">
+                  <div className="mt-0.5 h-1 w-20 overflow-hidden rounded-full bg-zinc-800">
                     <div
                       className={cn(
                         "h-full transition-all",
@@ -942,16 +972,107 @@ export function App() {
               </div>
             )}
 
-            <DisplaySettingsControl
-              settings={displaySettings}
-              onChange={handleDisplaySettingsChange}
-            />
             <ModelPicker
               activeModel={health?.model ?? null}
               connected={Boolean(health)}
               disabled={isStreaming || isCompacting}
               onSelect={handleSelectModel}
             />
+            <DisplaySettingsControl
+              settings={displaySettings}
+              onChange={handleDisplaySettingsChange}
+            />
+
+            {/* Unified Inspector Dock toggle strip */}
+            <div className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900/80 p-0.5">
+              <button
+                type="button"
+                onClick={() => handleToggleInspectorTab("diff")}
+                title="实时 Git 变更 (Diff)"
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition",
+                  inspector.open && inspector.tab === "diff"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200",
+                )}
+              >
+                <GitCompareArrows className="h-3.5 w-3.5 text-amber-400" />
+                {diffCount > 0 && (
+                  <span className="font-mono text-[10px] text-amber-300">
+                    {diffCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleToggleInspectorTab("swarm")}
+                title="蜂群协作面板 (Swarm)"
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition",
+                  inspector.open && inspector.tab === "swarm"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200",
+                )}
+              >
+                {waitingSwarmCount > 0 ? (
+                  <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-amber-400" />
+                ) : runningSwarmCount > 0 ? (
+                  <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                ) : (
+                  <Network className="h-3.5 w-3.5 text-sky-400" />
+                )}
+                {activeSwarmCount > 0 && (
+                  <span
+                    className={cn(
+                      "font-mono text-[10px]",
+                      waitingSwarmCount > 0
+                        ? "text-amber-300"
+                        : "text-emerald-300",
+                    )}
+                  >
+                    {activeSwarmCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleToggleInspectorTab("tasks")}
+                title="后台任务 (Tasks)"
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition",
+                  inspector.open && inspector.tab === "tasks"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200",
+                )}
+              >
+                {activeSessionRunningTasks > 0 ? (
+                  <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                ) : (
+                  <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+                )}
+                {activeSessionRunningTasks > 0 && (
+                  <span className="font-mono text-[10px] text-emerald-300">
+                    {activeSessionRunningTasks}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleToggleInspectorTab("tree")}
+                title="会话分支树 (/tree)"
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition",
+                  inspector.open && inspector.tab === "tree"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-400 hover:text-zinc-200",
+                )}
+              >
+                <GitFork className="h-3.5 w-3.5 text-emerald-400" />
+              </button>
+            </div>
           </div>
         </header>
 
@@ -1055,6 +1176,11 @@ export function App() {
                       {(msg.content || msg.role === "user") && (
                         <MessageContent
                           markdown={msg.role === "assistant"}
+                          copyText={
+                            msg.role === "assistant" && msg.content
+                              ? msg.content
+                              : undefined
+                          }
                           className={
                             msg.role === "user"
                               ? "whitespace-pre-wrap bg-zinc-800 text-zinc-100"
@@ -1088,6 +1214,7 @@ export function App() {
             )}
             <ChatContainerScrollAnchor />
           </ChatContainerContent>
+          <ChatScrollToBottomButton />
         </ChatContainerRoot>
 
         <footer className="shrink-0 border-t border-zinc-800/80 px-4 py-3">
@@ -1130,6 +1257,30 @@ export function App() {
           </div>
         </footer>
       </div>
+
+      <InspectorDock
+        open={inspector.open}
+        activeTab={inspector.tab}
+        width={inspector.width}
+        onSelectTab={(tab) => updateInspector((prev) => ({ ...prev, tab }))}
+        onWidthChange={(width) =>
+          updateInspector((prev) => ({ ...prev, width }))
+        }
+        onClose={() => updateInspector((prev) => ({ ...prev, open: false }))}
+        gitDiff={gitDiff}
+        diffDisabled={isStreaming || isCompacting}
+        onRefreshDiff={loadGitDiff}
+        onRevertGitFile={handleRevertGitFile}
+        swarms={swarms}
+        onRefreshSwarms={loadSwarms}
+        onSelectSession={(sid) => void handleSelectSession(sid)}
+        backgroundTasks={backgroundTasks}
+        activeSessionId={activeSessionId}
+        onRefreshTasks={loadBackgroundTasks}
+        onKillTask={handleKillBackgroundTask}
+        treeDisabled={isStreaming || isCompacting}
+        onNavigateTree={handleNavigateTree}
+      />
     </div>
   );
 }
