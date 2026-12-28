@@ -29,6 +29,7 @@ import {
 } from "@/components/session-sidebar";
 import { SessionTreeDrawer } from "@/components/session-tree-drawer";
 import { SkillsPicker } from "@/components/skills-picker";
+import { SwarmDrawer } from "@/components/swarm-drawer";
 import { TasksDrawer } from "@/components/tasks-drawer";
 import { WorkspacePicker } from "@/components/workspace-picker";
 import {
@@ -40,6 +41,7 @@ import {
   fetchMcpServers,
   fetchSessionDetail,
   fetchSessions,
+  fetchSwarms,
   fetchWorkspaceSkills,
   killBackgroundTask,
   navigateSessionTreeById,
@@ -66,6 +68,7 @@ import type {
   McpServersResponse,
   SessionContextUsage,
   SessionSummary,
+  SwarmSummary,
   UpdateMcpServerRequest,
   UpdateSkillsRequest,
   WorkspaceSkillsResponse,
@@ -109,6 +112,7 @@ export function App() {
   const [backgroundTasks, setBackgroundTasks] = useState<
     BackgroundTaskSummary[]
   >([]);
+  const [swarms, setSwarms] = useState<SwarmSummary[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -205,6 +209,15 @@ export function App() {
       setBackgroundTasks(list);
     } catch {
       // ignore transient task fetch failure
+    }
+  }, []);
+
+  const loadSwarms = useCallback(async () => {
+    try {
+      const list = await fetchSwarms();
+      setSwarms(list);
+    } catch {
+      // ignore transient swarm fetch failure
     }
   }, []);
 
@@ -472,6 +485,7 @@ export function App() {
     void loadMcpServers();
     void loadGitDiff();
     void loadBackgroundTasks();
+    void loadSwarms();
 
     void refreshSessions().then((list) => {
       const latest = list[0];
@@ -482,6 +496,19 @@ export function App() {
 
     const globalController = new AbortController();
     const unsubscribeGlobal = subscribeGlobalRunEvents((event) => {
+      if (event.type === "swarm_update") {
+        setSwarms((prev) => {
+          const exists = prev.some((s) => s.id === event.swarm.id);
+          if (exists) {
+            return prev.map((s) =>
+              s.id === event.swarm.id ? event.swarm : s,
+            );
+          }
+          return [event.swarm, ...prev];
+        });
+        return;
+      }
+
       if (event.type === "task_update") {
         setBackgroundTasks((prev) => {
           const exists = prev.some((t) => t.id === event.task.id);
@@ -573,6 +600,7 @@ export function App() {
     loadMcpServers,
     loadGitDiff,
     loadBackgroundTasks,
+    loadSwarms,
     refreshSessions,
     handleSelectSession,
     attachToSessionStream,
@@ -853,6 +881,11 @@ export function App() {
               activeSessionId={activeSessionId}
               onRefresh={loadBackgroundTasks}
               onKill={handleKillBackgroundTask}
+            />
+            <SwarmDrawer
+              swarms={swarms}
+              onRefresh={loadSwarms}
+              onSelectSession={(sid) => void handleSelectSession(sid)}
             />
             {activeSessionId && (
               <SessionTreeDrawer

@@ -8,7 +8,10 @@ import type {
   GlobalRunEvent,
   HealthResponse,
   NavigateTreeRequest,
+  PostSwarmMessageRequest,
+  ResolveSwarmApprovalRequest,
   StartChatResponse,
+  StartSwarmRequest,
   UpdateMcpServerRequest,
   UpdateModelRequest,
   UpdateSkillsRequest,
@@ -44,6 +47,8 @@ import {
   updateWorkspaceSkills,
 } from "./pi-runtime.js";
 import { RunConflictError, runManager } from "./run-manager.js";
+import { swarmManager } from "./swarm/swarm-manager.js";
+import { listWorkflowPlugins } from "./swarm/workflow-loader.js";
 import { taskManager } from "./task-manager.js";
 
 const app = new Hono();
@@ -239,6 +244,106 @@ app.post("/api/sessions/:id/navigate", async (c) => {
       err instanceof Error ? err.message : "Failed to navigate session tree";
     return c.json({ error: message }, 400);
   }
+});
+
+app.get("/api/workflows", (c) => {
+  return c.json({ workflows: listWorkflowPlugins() });
+});
+
+app.get("/api/swarms", (c) => {
+  return c.json({ swarms: swarmManager.listSwarms() });
+});
+
+app.post("/api/swarms", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Partial<StartSwarmRequest>;
+  try {
+    const detail = await swarmManager.startSwarm({
+      title: body.title ?? "",
+      spec: body.spec ?? "",
+      workflowId: body.workflowId,
+      parentSessionId: body.parentSessionId,
+      projects: body.projects,
+      autoApprove: body.autoApprove,
+      model: body.model,
+    });
+    return c.json(detail, 201);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to start swarm";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.get("/api/swarms/:id", (c) => {
+  const detail = swarmManager.getSwarmDetail(c.req.param("id"));
+  if (!detail) {
+    return c.json({ error: "Swarm not found" }, 404);
+  }
+  return c.json(detail);
+});
+
+app.post("/api/swarms/:id/messages", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req
+    .json()
+    .catch(() => ({}))) as Partial<PostSwarmMessageRequest>;
+  try {
+    const message = await swarmManager.postMessage(
+      id,
+      body.from?.trim() || "user",
+      body.text ?? "",
+    );
+    return c.json({ message }, 201);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to post swarm message";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.post("/api/swarms/:id/approval", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req
+    .json()
+    .catch(() => ({}))) as Partial<ResolveSwarmApprovalRequest>;
+  if (body.decision !== "approved" && body.decision !== "rejected") {
+    return c.json(
+      { error: "decision must be 'approved' or 'rejected'" },
+      400,
+    );
+  }
+  try {
+    const detail = await swarmManager.resolveApproval(
+      id,
+      body.decision,
+      body.comment,
+    );
+    return c.json(detail);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to resolve approval";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.post("/api/swarms/:id/cancel", async (c) => {
+  const id = c.req.param("id");
+  try {
+    const detail = await swarmManager.cancelSwarm(id);
+    return c.json(detail);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to cancel swarm";
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.delete("/api/swarms/:id", async (c) => {
+  const deleted = await swarmManager.deleteSwarm(c.req.param("id"));
+  if (!deleted) {
+    return c.json({ error: "Swarm not found" }, 404);
+  }
+  return c.json({ ok: true });
 });
 
 app.get("/api/tasks", (c) => {

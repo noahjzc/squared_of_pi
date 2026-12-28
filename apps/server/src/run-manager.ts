@@ -266,6 +266,10 @@ export class RunManager {
       logger.logEvent(event);
 
       if (event.type === "turn_start") {
+        if (run.aborted) {
+          void session.abort();
+          return;
+        }
         turnCount += 1;
         if (maxTurns && turnCount > maxTurns && !run.maxTurnsReached) {
           run.maxTurnsReached = true;

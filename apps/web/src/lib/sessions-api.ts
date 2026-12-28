@@ -9,9 +9,14 @@ import type {
   ModelsResponse,
   NavigateTreeRequest,
   NavigateTreeResponse,
+  PostSwarmMessageRequest,
+  ResolveSwarmApprovalRequest,
   SessionDetail,
   SessionSummary,
   SessionTreeResponse,
+  SwarmBoardMessage,
+  SwarmDetail,
+  SwarmSummary,
   UpdateMcpServerRequest,
   UpdateModelRequest,
   UpdateSkillsRequest,
@@ -245,6 +250,78 @@ export async function fetchBackgroundTaskLogs(
 export async function killBackgroundTask(taskId: string): Promise<void> {
   const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/kill`, {
     method: "POST",
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+}
+
+export async function fetchSwarms(): Promise<SwarmSummary[]> {
+  const res = await fetch("/api/swarms");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as { swarms: SwarmSummary[] };
+  return data.swarms;
+}
+
+export async function fetchSwarmDetail(id: string): Promise<SwarmDetail> {
+  const res = await fetch(`/api/swarms/${encodeURIComponent(id)}`);
+  const data = (await res.json()) as SwarmDetail & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function postSwarmMessage(
+  id: string,
+  req: PostSwarmMessageRequest,
+): Promise<SwarmBoardMessage> {
+  const res = await fetch(`/api/swarms/${encodeURIComponent(id)}/messages`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  const data = (await res.json()) as {
+    message: SwarmBoardMessage;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data.message;
+}
+
+export async function resolveSwarmApproval(
+  id: string,
+  req: ResolveSwarmApprovalRequest,
+): Promise<SwarmDetail> {
+  const res = await fetch(`/api/swarms/${encodeURIComponent(id)}/approval`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  const data = (await res.json()) as SwarmDetail & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function cancelSwarmById(id: string): Promise<SwarmDetail> {
+  const res = await fetch(`/api/swarms/${encodeURIComponent(id)}/cancel`, {
+    method: "POST",
+  });
+  const data = (await res.json()) as SwarmDetail & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function deleteSwarmById(id: string): Promise<void> {
+  const res = await fetch(`/api/swarms/${encodeURIComponent(id)}`, {
+    method: "DELETE",
   });
   const data = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) {

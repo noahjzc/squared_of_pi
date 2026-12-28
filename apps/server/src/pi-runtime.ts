@@ -52,6 +52,16 @@ import {
   subagentManager,
 } from "./subagent-manager.js";
 import { createSubagentTools } from "./subagent-tools.js";
+import {
+  SWARM_CUSTOM_ENTRY_TYPE,
+  swarmManager,
+  type SwarmSessionContext,
+} from "./swarm/swarm-manager.js";
+import {
+  createRootSwarmTools,
+  createSwarmOrchestratorTools,
+  createSwarmWorkerTools,
+} from "./swarm/swarm-tools.js";
 import { taskManager } from "./task-manager.js";
 import { createBackgroundTaskTools } from "./task-tools.js";
 import {
@@ -778,19 +788,31 @@ function buildCustomTools(
   projectPaths: readonly string[],
   sessionId?: string,
   subagentMeta?: SubagentMetadata,
+  swarmContext?: SwarmSessionContext,
 ) {
   const tools = [createRepoMapTool(cwd)];
   if (detectMultiProjectStack(projectPaths).includes("wow")) {
     tools.push(createWowMapTool(cwd));
   }
-  const policy = subagentMeta
+
+  const effectiveRole =
+    swarmContext && swarmContext.role !== "orchestrator"
+      ? swarmContext.role
+      : subagentMeta?.role;
+  const policy = effectiveRole
     ? getRoleToolPolicy(
-        subagentMeta.role,
+        effectiveRole,
         tools.map((t) => t.name),
       )
     : null;
 
-  if (sessionId && (!policy || policy.includeBackgroundTaskTools)) {
+  const includeBgTasks =
+    Boolean(sessionId) &&
+    (swarmContext?.role === "orchestrator" ||
+      !policy ||
+      policy.includeBackgroundTaskTools);
+
+  if (sessionId && includeBgTasks) {
     tools.push(
       ...createBackgroundTaskTools(sessionId, cwd, (notificationText) => {
         void runManager
@@ -807,9 +829,21 @@ function buildCustomTools(
     );
   }
 
-  // Depth limit (depth <= 1): ONLY root sessions receive subagent tools
-  if (sessionId && !subagentMeta) {
+  // Depth limit (depth <= 1): ONLY root non-swarm sessions receive subagent & start_swarm tools
+  if (sessionId && !subagentMeta && !swarmContext) {
     tools.push(...createSubagentTools(sessionId));
+    tools.push(...createRootSwarmTools(sessionId));
+  } else if (swarmContext) {
+    if (swarmContext.role === "orchestrator") {
+      tools.push(...createSwarmOrchestratorTools(swarmContext.swarmId));
+    } else {
+      tools.push(
+        ...createSwarmWorkerTools(
+          swarmContext.swarmId,
+          swarmContext.memberName,
+        ),
+      );
+    }
   }
 
   return tools;
@@ -847,6 +881,7 @@ async function initSessionFromManager(
   overrideProjectPaths?: readonly string[],
   options?: {
     subagentMeta?: SubagentMetadata;
+    swarmContext?: SwarmSessionContext;
     overrideModel?: { provider: string; modelId: string };
   },
 ): Promise<AgentSession> {
@@ -862,28 +897,64 @@ async function initSessionFromManager(
   const promptMode = getPromptMode();
   const settingsManager = createServerSettingsManager(cwd);
   const subagentMeta = options?.subagentMeta;
+  const swarmContext = options?.swarmContext;
   const customTools = buildCustomTools(
     cwd,
     projectPaths,
     sessionManager.getSessionId(),
     subagentMeta,
+    swarmContext,
   );
-  const policy = subagentMeta
-    ? getRoleToolPolicy(
-        subagentMeta.role,
-        customTools.map((t) => t.name),
-      )
-    : null;
-  const roleAddendum = subagentMeta
-    ? getRolePromptAddendum(subagentMeta.role, subagentMeta.title)
-    : undefined;
+  const customToolNames = customTools.map((t) => t.name);
+
+  let toolAllowlist: string[] | undefined;
+  let toolDenylist: string[] | undefined;
+  let enableMcp = true;
+  let roleAddendum: string | undefined;
+
+  if (swarmContext?.role === "orchestrator") {
+    toolAllowlist = ["read", "grep", "find", "ls", "bash", ...customToolNames];
+    toolDenylist = [
+      "edit",
+      "write",
+      "start_swarm",
+      "list_workflows",
+      "spawn_subagent",
+      "message_subagent",
+      "manage_subagents",
+    ];
+    enableMcp = false;
+    roleAddendum = [
+      `<swarm_orchestrator swarmId="${swarmContext.swarmId}" workflow="${swarmContext.workflowId}">`,
+      "You are the orchestrator of a multi-agent Swarm. Delegate file edits to `coder` workers and independent verification to `verifier` workers.",
+      swarmContext.workflowInstructions ?? "",
+      "</swarm_orchestrator>",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  } else if (swarmContext) {
+    const policy = getRoleToolPolicy(swarmContext.role, customToolNames);
+    toolAllowlist = policy.tools;
+    toolDenylist = [...policy.excludeTools, "start_swarm", "list_workflows"];
+    enableMcp = policy.enableMcp;
+    roleAddendum = [
+      getRolePromptAddendum(swarmContext.role, swarmContext.memberName),
+      `You are Swarm member "@${swarmContext.memberName}" (swarmId=${swarmContext.swarmId}). Communicate via \`swarm_post_message\` with \`@orchestrator\` or peer \`@name\`.`,
+    ].join("\n\n");
+  } else if (subagentMeta) {
+    const policy = getRoleToolPolicy(subagentMeta.role, customToolNames);
+    toolAllowlist = policy.tools;
+    toolDenylist = [...policy.excludeTools, "start_swarm", "list_workflows"];
+    enableMcp = policy.enableMcp;
+    roleAddendum = getRolePromptAddendum(subagentMeta.role, subagentMeta.title);
+  }
 
   const resourceLoader = await createServerResourceLoader(
     cwd,
     projects,
     promptMode,
     {
-      enableMcp: policy ? policy.enableMcp : true,
+      enableMcp,
       roleAddendum,
     },
   );
@@ -892,8 +963,8 @@ async function initSessionFromManager(
     sessionManager,
     settingsManager,
     resourceLoader,
-    ...(policy?.tools ? { tools: policy.tools } : {}),
-    ...(policy?.excludeTools ? { excludeTools: policy.excludeTools } : {}),
+    ...(toolAllowlist ? { tools: toolAllowlist } : {}),
+    ...(toolDenylist ? { excludeTools: toolDenylist } : {}),
     customTools,
   });
   await session.bindExtensions({});
@@ -1639,6 +1710,37 @@ subagentManager.configureHooks({
     session.sessionManager.appendCustomEntry(SUBAGENT_CUSTOM_ENTRY_TYPE, meta);
     sessionProjectsMap.set(session.sessionId, projects);
     sessionMetaMap.set(session.sessionId, meta);
+    savePersistedWorkspaceState();
+    return session;
+  },
+});
+
+swarmManager.configureHooks({
+  getSwarmsRootDir: () => path.join(getSessionDir(), "swarms"),
+  getActiveWorkspaceProjects: () => [...activeWorkspaceProjects],
+  getSessionProjects: (id) =>
+    sessionProjectsMap.get(id) ?? [...activeWorkspaceProjects],
+  getSession: (id) => getOrOpenSession(id),
+  deleteSession: (id) => deleteSession(id),
+  createSwarmMemberSession: async ({ context, projects, model }) => {
+    const effectiveProjects =
+      projects.length > 0 ? projects : [...activeWorkspaceProjects];
+    const cwd = computeCommonAncestorDir(effectiveProjects);
+    const manager = SessionManager.create(cwd, getSessionDir());
+    const session = await initSessionFromManager(manager, effectiveProjects, {
+      swarmContext: context,
+      overrideModel: model,
+    });
+    session.sessionManager.appendCustomEntry(WORKSPACE_CUSTOM_ENTRY_TYPE, {
+      projects: effectiveProjects,
+    });
+    session.sessionManager.appendCustomEntry(SWARM_CUSTOM_ENTRY_TYPE, {
+      swarmId: context.swarmId,
+      memberName: context.memberName,
+      role: context.role,
+      workflowId: context.workflowId,
+    });
+    sessionProjectsMap.set(session.sessionId, effectiveProjects);
     savePersistedWorkspaceState();
     return session;
   },

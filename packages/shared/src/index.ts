@@ -343,9 +343,118 @@ export interface BackgroundTaskLogsResponse {
   totalBytes: number;
 }
 
+export interface WorkflowStageDefinition {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface WorkflowPluginSummary {
+  id: string;
+  name: string;
+  description: string;
+  stages: WorkflowStageDefinition[];
+  defaultApprovalStage?: string;
+  source: "builtin" | "user";
+}
+
+export type SwarmStatus =
+  | "running"
+  | "waiting_approval"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type SwarmStageStatus =
+  | "pending"
+  | "in_progress"
+  | "done"
+  | "failed"
+  | "skipped";
+
+export interface SwarmStageState {
+  id: string;
+  label: string;
+  status: SwarmStageStatus;
+  note?: string;
+  updatedAt?: string;
+}
+
+export interface SwarmMemberSummary {
+  name: string;
+  role: "orchestrator" | SubagentRole;
+  sessionId: string;
+  model: string | null;
+  status: SessionRunStatus | "idle" | "killed";
+  phase?: ChatStreamPhase;
+  detail?: string;
+}
+
+export interface SwarmBoardMessage {
+  seq: number;
+  from: string;
+  text: string;
+  mentions: string[];
+  timestamp: string;
+}
+
+export interface SwarmApprovalRequest {
+  id: string;
+  stageId?: string;
+  title: string;
+  summary: string;
+  requestedAt: string;
+}
+
+export interface SwarmSummary {
+  id: string;
+  title: string;
+  workflowId: string;
+  parentSessionId?: string;
+  status: SwarmStatus;
+  autoApprove: boolean;
+  projects: string[];
+  memberCount: number;
+  messageCount: number;
+  currentStage?: string;
+  pendingApproval?: SwarmApprovalRequest;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SwarmDetail {
+  swarm: SwarmSummary;
+  stages: SwarmStageState[];
+  members: SwarmMemberSummary[];
+  messages: SwarmBoardMessage[];
+  spec: string;
+  finalSummary?: string;
+}
+
+export interface StartSwarmRequest {
+  title: string;
+  workflowId?: string;
+  spec: string;
+  parentSessionId?: string;
+  projects?: string[];
+  autoApprove?: boolean;
+  model?: string;
+}
+
+export interface PostSwarmMessageRequest {
+  text: string;
+  from?: string;
+}
+
+export interface ResolveSwarmApprovalRequest {
+  decision: "approved" | "rejected";
+  comment?: string;
+}
+
 export type GlobalRunEvent =
   | { type: "run_update"; sessionId: string; runState: SessionRunSummary }
   | { type: "task_update"; task: BackgroundTaskSummary }
+  | { type: "swarm_update"; swarm: SwarmSummary }
   | { type: "ping" };
 
 export interface StartChatResponse {
