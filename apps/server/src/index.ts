@@ -530,6 +530,18 @@ app.post("/api/chat", async (c) => {
   });
 });
 
+app.post("/api/sessions/:id/abort", async (c) => {
+  const id = c.req.param("id");
+  const abortedRun = await runManager.abortSessionRun(id);
+  if (!abortedRun) {
+    const session = await getOrOpenSession(id);
+    if (session) {
+      await session.abort();
+    }
+  }
+  return c.json({ ok: true });
+});
+
 app.post("/api/chat/abort", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     sessionId?: string;

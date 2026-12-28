@@ -200,6 +200,21 @@ export interface ActiveRunSnapshot {
   detail?: string;
 }
 
+export type SubagentRole = "research" | "coder" | "verifier";
+
+export interface SubagentSummary {
+  id: string;
+  parentSessionId: string;
+  role: SubagentRole;
+  title: string;
+  model: string | null;
+  status: SessionRunStatus | "idle";
+  phase?: ChatStreamPhase;
+  detail?: string;
+  lastOutputPreview?: string;
+  createdAt: string;
+}
+
 export interface SessionSummary {
   id: string;
   title: string;
@@ -208,6 +223,9 @@ export interface SessionSummary {
   messageCount: number;
   cwd?: string;
   runState?: SessionRunSummary;
+  parentSessionId?: string;
+  subagentRole?: SubagentRole;
+  subagentTitle?: string;
 }
 
 export interface SessionContextUsage {

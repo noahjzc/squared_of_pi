@@ -42,6 +42,16 @@ import { expandHomeDir } from "./git-diff.js";
 import { logSessionInit } from "./logger.js";
 import { listMcpServers, updateUserMcpServer } from "./mcp-config.js";
 import { runManager } from "./run-manager.js";
+import {
+  extractSubagentMetadataFromEntries,
+  getRolePromptAddendum,
+  getRoleToolPolicy,
+  isValidSubagentRole,
+  SUBAGENT_CUSTOM_ENTRY_TYPE,
+  type SubagentMetadata,
+  subagentManager,
+} from "./subagent-manager.js";
+import { createSubagentTools } from "./subagent-tools.js";
 import { taskManager } from "./task-manager.js";
 import { createBackgroundTaskTools } from "./task-tools.js";
 import {
@@ -257,11 +267,13 @@ interface PersistedWorkspaceState {
   activeProvider?: string;
   activeModelId?: string;
   sessionProjects?: Record<string, string[]>;
+  sessionMeta?: Record<string, SubagentMetadata>;
 }
 
 const WORKSPACE_STATE_FILENAME = "workspace-state.json";
 const WORKSPACE_CUSTOM_ENTRY_TYPE = "squared_of_pi:workspace";
 const sessionProjectsMap = new Map<string, string[]>();
+const sessionMetaMap = new Map<string, SubagentMetadata>();
 
 function extractProjectsFromEntries(
   entries: ReadonlyArray<unknown>,
@@ -298,6 +310,7 @@ function savePersistedWorkspaceState(): void {
       activeProvider,
       activeModelId,
       sessionProjects: Object.fromEntries(sessionProjectsMap.entries()),
+      sessionMeta: Object.fromEntries(sessionMetaMap.entries()),
     };
     fs.writeFileSync(
       getWorkspaceStatePath(),
@@ -340,6 +353,26 @@ function loadPersistedWorkspaceState(): void {
         const valid = filterValidDirs(list);
         if (valid.length > 0) {
           sessionProjectsMap.set(sid, valid);
+        }
+      }
+    }
+
+    if (parsed.sessionMeta && typeof parsed.sessionMeta === "object") {
+      for (const [sid, meta] of Object.entries(parsed.sessionMeta)) {
+        if (
+          meta &&
+          typeof meta === "object" &&
+          typeof meta.parentSessionId === "string" &&
+          meta.parentSessionId.trim() &&
+          isValidSubagentRole(meta.role) &&
+          typeof meta.title === "string"
+        ) {
+          sessionMetaMap.set(sid, {
+            parentSessionId: meta.parentSessionId.trim(),
+            role: meta.role,
+            title: meta.title.trim() || meta.role,
+            depth: typeof meta.depth === "number" && meta.depth >= 1 ? meta.depth : 1,
+          });
         }
       }
     }
@@ -675,11 +708,12 @@ async function createServerResourceLoader(
   cwd: string,
   projects: readonly WorkspaceProject[],
   mode: CodingPromptMode,
-  options?: { enableMcp?: boolean },
+  options?: { enableMcp?: boolean; roleAddendum?: string },
 ): Promise<DefaultResourceLoader> {
   const projectPaths = projects.map((p) => p.path);
   const projectsBlock = buildWorkspaceProjectsPromptBlock(projects);
   const enableMcp = options?.enableMcp ?? true;
+  const roleAddendum = options?.roleAddendum;
 
   const extensionFactories: InlineExtension[] = [];
 
@@ -690,7 +724,7 @@ async function createServerResourceLoader(
     );
   }
 
-  if (mode !== "default" || projectsBlock) {
+  if (mode !== "default" || projectsBlock || roleAddendum) {
     extensionFactories.push({
       name: "server-coding-prompt",
       factory: (pi) => {
@@ -701,6 +735,9 @@ async function createServerResourceLoader(
               : transformCodingSystemPrompt(event.systemPrompt, mode);
           if (projectsBlock) {
             next = `${next}\n\n${projectsBlock}`;
+          }
+          if (roleAddendum) {
+            next = `${next}\n\n${roleAddendum}`;
           }
           return { systemPrompt: next };
         });
@@ -740,12 +777,20 @@ function buildCustomTools(
   cwd: string,
   projectPaths: readonly string[],
   sessionId?: string,
+  subagentMeta?: SubagentMetadata,
 ) {
   const tools = [createRepoMapTool(cwd)];
   if (detectMultiProjectStack(projectPaths).includes("wow")) {
     tools.push(createWowMapTool(cwd));
   }
-  if (sessionId) {
+  const policy = subagentMeta
+    ? getRoleToolPolicy(
+        subagentMeta.role,
+        tools.map((t) => t.name),
+      )
+    : null;
+
+  if (sessionId && (!policy || policy.includeBackgroundTaskTools)) {
     tools.push(
       ...createBackgroundTaskTools(sessionId, cwd, (notificationText) => {
         void runManager
@@ -761,6 +806,12 @@ function buildCustomTools(
       }),
     );
   }
+
+  // Depth limit (depth <= 1): ONLY root sessions receive subagent tools
+  if (sessionId && !subagentMeta) {
+    tools.push(...createSubagentTools(sessionId));
+  }
+
   return tools;
 }
 
@@ -794,6 +845,10 @@ function createServerSettingsManager(cwd: string): SettingsManager {
 async function initSessionFromManager(
   sessionManager: SessionManager,
   overrideProjectPaths?: readonly string[],
+  options?: {
+    subagentMeta?: SubagentMetadata;
+    overrideModel?: { provider: string; modelId: string };
+  },
 ): Promise<AgentSession> {
   const projectPaths =
     overrideProjectPaths && overrideProjectPaths.length > 0
@@ -806,20 +861,55 @@ async function initSessionFromManager(
   const projects = buildWorkspaceProjectsForPaths(cwd, projectPaths);
   const promptMode = getPromptMode();
   const settingsManager = createServerSettingsManager(cwd);
+  const subagentMeta = options?.subagentMeta;
+  const customTools = buildCustomTools(
+    cwd,
+    projectPaths,
+    sessionManager.getSessionId(),
+    subagentMeta,
+  );
+  const policy = subagentMeta
+    ? getRoleToolPolicy(
+        subagentMeta.role,
+        customTools.map((t) => t.name),
+      )
+    : null;
+  const roleAddendum = subagentMeta
+    ? getRolePromptAddendum(subagentMeta.role, subagentMeta.title)
+    : undefined;
+
   const resourceLoader = await createServerResourceLoader(
     cwd,
     projects,
     promptMode,
+    {
+      enableMcp: policy ? policy.enableMcp : true,
+      roleAddendum,
+    },
   );
   const { session } = await createAgentSession({
     cwd,
     sessionManager,
     settingsManager,
     resourceLoader,
-    customTools: buildCustomTools(cwd, projectPaths, sessionManager.getSessionId()),
+    ...(policy?.tools ? { tools: policy.tools } : {}),
+    ...(policy?.excludeTools ? { excludeTools: policy.excludeTools } : {}),
+    customTools,
   });
   await session.bindExtensions({});
-  await applyPreferredModel(session);
+  if (options?.overrideModel) {
+    const chosen = session.modelRuntime.getModel(
+      options.overrideModel.provider,
+      options.overrideModel.modelId,
+    );
+    if (chosen) {
+      await session.setModel(chosen);
+    } else {
+      await applyPreferredModel(session);
+    }
+  } else {
+    await applyPreferredModel(session);
+  }
 
   if (!loggedInitOnce) {
     loggedInitOnce = true;
@@ -1014,14 +1104,22 @@ export function buildSessionSummary(session: AgentSession): SessionSummary {
   }).length;
 
   const runState = runManager.getRunSummary(session.sessionId);
+  const subMeta = sessionMetaMap.get(session.sessionId);
   return {
     id: session.sessionId,
-    title: summarizeTitle(session.sessionName || firstText),
+    title: subMeta?.title || summarizeTitle(session.sessionName || firstText),
     createdAt: cached?.createdAt ?? new Date().toISOString(),
     updatedAt: cached?.updatedAt ?? new Date().toISOString(),
     messageCount: userAndAssistantCount,
     cwd: session.sessionManager.getCwd() || getWorkspaceCwd(),
     ...(runState ? { runState } : {}),
+    ...(subMeta
+      ? {
+          parentSessionId: subMeta.parentSessionId,
+          subagentRole: subMeta.role,
+          subagentTitle: subMeta.title,
+        }
+      : {}),
   };
 }
 
@@ -1067,11 +1165,19 @@ export async function getOrOpenSession(
   }
 
   const probeManager = SessionManager.open(filePath, sessionDir, headerCwd);
+  const entries = probeManager.getEntries();
   const targetProjects = resolveSessionProjects(
     sessionId,
     probeManager.getCwd() || headerCwd,
-    probeManager.getEntries(),
+    entries,
   );
+  const subagentMeta =
+    extractSubagentMetadataFromEntries(entries) ??
+    sessionMetaMap.get(sessionId);
+  if (subagentMeta && !sessionMetaMap.has(sessionId)) {
+    sessionMetaMap.set(sessionId, subagentMeta);
+    savePersistedWorkspaceState();
+  }
   const openCwd = targetProjects
     ? computeCommonAncestorDir(targetProjects)
     : cwd;
@@ -1080,7 +1186,9 @@ export async function getOrOpenSession(
     openCwd === probeManager.getCwd()
       ? probeManager
       : SessionManager.open(filePath, sessionDir, openCwd);
-  return initSessionFromManager(manager, targetProjects ?? undefined);
+  return initSessionFromManager(manager, targetProjects ?? undefined, {
+    subagentMeta,
+  });
 }
 
 export async function listSessions(): Promise<SessionSummary[]> {
@@ -1090,14 +1198,22 @@ export async function listSessions(): Promise<SessionSummary[]> {
   const byId = new Map<string, SessionSummary>();
   for (const info of persisted) {
     const runState = runManager.getRunSummary(info.id);
+    const subMeta = sessionMetaMap.get(info.id);
     byId.set(info.id, {
       id: info.id,
-      title: summarizeTitle(info.name || info.firstMessage),
+      title: subMeta?.title || summarizeTitle(info.name || info.firstMessage),
       createdAt: info.created.toISOString(),
       updatedAt: info.modified.toISOString(),
       messageCount: info.messageCount,
       ...(info.cwd ? { cwd: info.cwd } : {}),
       ...(runState ? { runState } : {}),
+      ...(subMeta
+        ? {
+            parentSessionId: subMeta.parentSessionId,
+            subagentRole: subMeta.role,
+            subagentTitle: subMeta.title,
+          }
+        : {}),
     });
   }
 
@@ -1117,6 +1233,13 @@ export async function listSessions(): Promise<SessionSummary[]> {
             ? live.updatedAt
             : existing.updatedAt,
         ...(live.runState ? { runState: live.runState } : {}),
+        ...(live.parentSessionId
+          ? {
+              parentSessionId: live.parentSessionId,
+              subagentRole: live.subagentRole,
+              subagentTitle: live.subagentTitle,
+            }
+          : {}),
       });
     }
   }
@@ -1379,6 +1502,17 @@ export async function compactSession(
 }
 
 export async function deleteSession(sessionId: string): Promise<boolean> {
+  // Cascade delete direct child subagent sessions first
+  const childIds: string[] = [];
+  for (const [id, meta] of sessionMetaMap.entries()) {
+    if (meta.parentSessionId === sessionId) {
+      childIds.push(id);
+    }
+  }
+  for (const childId of childIds) {
+    await deleteSession(childId);
+  }
+
   taskManager.killSessionTasks(sessionId);
   if (runManager.isSessionRunning(sessionId)) {
     await runManager.abortSessionRun(sessionId);
@@ -1407,7 +1541,10 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
     }
   }
 
-  if (sessionProjectsMap.delete(sessionId)) {
+  let stateChanged = false;
+  if (sessionProjectsMap.delete(sessionId)) stateChanged = true;
+  if (sessionMetaMap.delete(sessionId)) stateChanged = true;
+  if (stateChanged) {
     savePersistedWorkspaceState();
   }
 
@@ -1473,3 +1610,36 @@ runManager.configureHooks({
 });
 
 taskManager.configureLogRootDir(getSessionDir);
+
+subagentManager.configureHooks({
+  getSession: (id) => getOrOpenSession(id),
+  getSessionProjects: (id) =>
+    sessionProjectsMap.get(id) ?? [...activeWorkspaceProjects],
+  getSessionMeta: (id) => sessionMetaMap.get(id),
+  listChildSessionIds: async (parentSessionId) => {
+    const ids: string[] = [];
+    for (const [id, meta] of sessionMetaMap.entries()) {
+      if (meta.parentSessionId === parentSessionId) {
+        ids.push(id);
+      }
+    }
+    return ids;
+  },
+  extractMessages: (session) => extractChatMessages(session),
+  createSubagentSession: async ({ meta, projects, model }) => {
+    const cwd = computeCommonAncestorDir(projects);
+    const manager = SessionManager.create(cwd, getSessionDir());
+    const session = await initSessionFromManager(manager, projects, {
+      subagentMeta: meta,
+      overrideModel: model,
+    });
+    session.sessionManager.appendCustomEntry(WORKSPACE_CUSTOM_ENTRY_TYPE, {
+      projects,
+    });
+    session.sessionManager.appendCustomEntry(SUBAGENT_CUSTOM_ENTRY_TYPE, meta);
+    sessionProjectsMap.set(session.sessionId, projects);
+    sessionMetaMap.set(session.sessionId, meta);
+    savePersistedWorkspaceState();
+    return session;
+  },
+});

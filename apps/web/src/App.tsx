@@ -23,7 +23,10 @@ import { ToolActivityGroup } from "@/components/prompt-kit/tool-group";
 import { GitDiffDrawer } from "@/components/git-diff-drawer";
 import { McpPicker } from "@/components/mcp-picker";
 import { ModelPicker } from "@/components/model-picker";
-import { SessionSidebar } from "@/components/session-sidebar";
+import {
+  SessionSidebar,
+  SUBAGENT_ROLE_META,
+} from "@/components/session-sidebar";
 import { SessionTreeDrawer } from "@/components/session-tree-drawer";
 import { SkillsPicker } from "@/components/skills-picker";
 import { TasksDrawer } from "@/components/tasks-drawer";
@@ -495,9 +498,14 @@ export function App() {
       if (event.type !== "run_update") return;
       const { sessionId, runState } = event;
 
-      setSessions((prev) =>
-        prev.map((s) => (s.id === sessionId ? { ...s, runState } : s)),
-      );
+      setSessions((prev) => {
+        const exists = prev.some((s) => s.id === sessionId);
+        if (!exists) {
+          void refreshSessions();
+          return prev;
+        }
+        return prev.map((s) => (s.id === sessionId ? { ...s, runState } : s));
+      });
 
       // If the currently viewed session woke up automatically (e.g. background task finished),
       // attach to its live stream so the user sees the wakeup response in real time.
@@ -799,6 +807,7 @@ export function App() {
 
   const usagePercent = contextUsage?.percent ?? 0;
   const chatMaxWidth = getChatContainerMaxWidth(displaySettings.chatWidth);
+  const activeSessionSummary = sessions.find((s) => s.id === activeSessionId);
 
   return (
     <div className="flex h-screen bg-zinc-950 text-zinc-100">
@@ -912,6 +921,38 @@ export function App() {
             />
           </div>
         </header>
+
+        {activeSessionSummary?.parentSessionId && (
+          <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/60 px-4 py-1.5 text-xs text-zinc-300">
+            <div className="flex items-center gap-2 truncate">
+              <span className="text-zinc-500">子会话</span>
+              {activeSessionSummary.subagentRole && (
+                <span
+                  className={cn(
+                    "rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset",
+                    SUBAGENT_ROLE_META[activeSessionSummary.subagentRole]
+                      .className,
+                  )}
+                >
+                  {SUBAGENT_ROLE_META[activeSessionSummary.subagentRole].label}
+                </span>
+              )}
+              <span className="truncate font-medium text-zinc-200">
+                {activeSessionSummary.subagentTitle ||
+                  activeSessionSummary.title}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void handleSelectSession(activeSessionSummary.parentSessionId!)
+              }
+              className="shrink-0 rounded-md border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-700"
+            >
+              返回主会话
+            </button>
+          </div>
+        )}
 
         {compactNotice && (
           <div className="border-b border-zinc-800/80 bg-zinc-900/70 px-4 py-1.5 text-center text-xs text-zinc-300">

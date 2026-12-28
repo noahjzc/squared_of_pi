@@ -34,6 +34,23 @@ export class RunConflictError extends Error {
   }
 }
 
+export interface RunFinishResult {
+  sessionId: string;
+  runId: string;
+  status: SessionRunStatus;
+  aborted: boolean;
+  manualAbort: boolean;
+  maxTurnsReached: boolean;
+  error?: string;
+  assistantText: string;
+  toolCount: number;
+}
+
+export interface StartRunOptions {
+  maxTurns?: number;
+  onFinished?: (result: RunFinishResult) => void;
+}
+
 interface ActiveRun {
   runId: string;
   sessionId: string;
@@ -41,6 +58,8 @@ interface ActiveRun {
   userPrompt: string;
   status: SessionRunStatus;
   aborted: boolean;
+  manualAbort: boolean;
+  maxTurnsReached: boolean;
   phase?: ChatStreamPhase;
   phaseDetail?: string;
   startedAt: string;
@@ -174,7 +193,11 @@ export class RunManager {
     }
   }
 
-  startRun(session: RunnableSession, prompt: string): string {
+  startRun(
+    session: RunnableSession,
+    prompt: string,
+    options?: StartRunOptions,
+  ): string {
     const sessionId = session.sessionId;
     const existing = this.activeRuns.get(sessionId);
     if (existing && existing.status === "running") {
@@ -212,6 +235,8 @@ export class RunManager {
       userPrompt: prompt,
       status: "running",
       aborted: false,
+      manualAbort: false,
+      maxTurnsReached: false,
       startedAt: new Date().toISOString(),
       draftAssistant,
       committedMessageCount,
@@ -234,8 +259,24 @@ export class RunManager {
       this.emitGlobalRunUpdate(run);
     };
 
+    let turnCount = 0;
+    const maxTurns = options?.maxTurns;
+
     const unsubscribeSession = session.subscribe((event) => {
       logger.logEvent(event);
+
+      if (event.type === "turn_start") {
+        turnCount += 1;
+        if (maxTurns && turnCount > maxTurns && !run.maxTurnsReached) {
+          run.maxTurnsReached = true;
+          run.aborted = true;
+          const limitMsg = `Reached maxTurns limit (${maxTurns})`;
+          run.error = limitMsg;
+          run.draftAssistant.error = limitMsg;
+          void session.abort();
+        }
+        return;
+      }
 
       if (event.type === "message_update") {
         const ame = event.assistantMessageEvent;
@@ -342,6 +383,23 @@ export class RunManager {
         unsubscribeSession();
         run.subscribers.clear();
         this.emitGlobalRunUpdate(run);
+        if (options?.onFinished) {
+          try {
+            options.onFinished({
+              sessionId: run.sessionId,
+              runId: run.runId,
+              status: run.status,
+              aborted: run.aborted,
+              manualAbort: run.manualAbort,
+              maxTurnsReached: run.maxTurnsReached,
+              error: run.error,
+              assistantText: run.draftAssistant.content,
+              toolCount: run.draftAssistant.tools?.length ?? 0,
+            });
+          } catch {
+            // Never crash run completion on callback error
+          }
+        }
         resolveCompletion();
       }
     })();
@@ -396,6 +454,7 @@ export class RunManager {
       return false;
     }
     run.aborted = true;
+    run.manualAbort = true;
     await run.session.abort();
     return true;
   }
