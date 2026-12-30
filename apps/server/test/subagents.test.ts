@@ -108,6 +108,8 @@ describe("Subagents: role tool isolation, guardrails, wakeup, and cascade delete
       const researchTools = new Set(researchSession.getActiveToolNames());
       assert.equal(researchTools.has("read"), true);
       assert.equal(researchTools.has("repo_map"), true);
+      assert.equal(researchTools.has("web_fetch"), true);
+      assert.equal(researchTools.has("web_search"), true);
       assert.equal(researchTools.has("write"), false);
       assert.equal(researchTools.has("edit"), false);
       assert.equal(researchTools.has("bash"), false);
@@ -159,6 +161,8 @@ describe("Subagents: role tool isolation, guardrails, wakeup, and cascade delete
       assert.equal(verifierTools.has("read"), true);
       assert.equal(verifierTools.has("bash"), true);
       assert.equal(verifierTools.has("repo_map"), true);
+      assert.equal(verifierTools.has("web_fetch"), true);
+      assert.equal(verifierTools.has("web_search"), true);
       assert.equal(verifierTools.has("run_background_task"), true);
       assert.equal(verifierTools.has("manage_background_task"), true);
       assert.equal(verifierTools.has("tool_search"), true);

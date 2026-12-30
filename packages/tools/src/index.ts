@@ -19,6 +19,26 @@ export {
   type RepoMapResult,
 } from "./repo-map.js";
 export {
+  createWebFetchTool,
+  decodeHtmlEntities,
+  fetchWebPage,
+  type HtmlToMarkdownResult,
+  htmlToMarkdown,
+  type WebFetchOptions,
+  type WebFetchParams,
+  type WebFetchResult,
+} from "./web-fetch.js";
+export {
+  createWebSearchTool,
+  detectWebSearchProvider,
+  searchWeb,
+  type WebSearchItem,
+  type WebSearchOptions,
+  type WebSearchParams,
+  type WebSearchProvider,
+  type WebSearchResult,
+} from "./web-search.js";
+export {
   generateWowMap,
   type WowAggregateInfo,
   type WowCommandHandler,

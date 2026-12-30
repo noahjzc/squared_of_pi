@@ -40,7 +40,12 @@ import {
   type WorkspaceResponse,
   type WorkspaceSkillsResponse,
 } from "@squared-of-pi/shared";
-import { createRepoMapTool, createWowMapTool } from "@squared-of-pi/tools";
+import {
+  createRepoMapTool,
+  createWebFetchTool,
+  createWebSearchTool,
+  createWowMapTool,
+} from "@squared-of-pi/tools";
 import { expandHomeDir } from "./git-diff.js";
 import { logSessionInit } from "./logger.js";
 import { listMcpServers, updateUserMcpServer } from "./mcp-config.js";
@@ -841,7 +846,11 @@ function buildCustomTools(
   subagentMeta?: SubagentMetadata,
   swarmContext?: SwarmSessionContext,
 ) {
-  const tools = [createRepoMapTool(cwd)];
+  const tools = [
+    createRepoMapTool(cwd),
+    createWebFetchTool(),
+    createWebSearchTool(),
+  ];
   if (detectMultiProjectStack(projectPaths).includes("wow")) {
     tools.push(createWowMapTool(cwd));
   }
